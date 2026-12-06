@@ -49,6 +49,19 @@ async def init_db():
 
         await db.commit()
 
+                # 5. Доступ к каналам анкет (таймер на 30 мин + кулдаун 24 часа)
+        await db.execute("""
+            CREATE TABLE IF NOT EXISTS apply_access (
+                user_id INTEGER NOT NULL,
+                role_key TEXT NOT NULL,
+                expires_at REAL NOT NULL,
+                cooldown_until REAL NOT NULL,
+                active INTEGER NOT NULL DEFAULT 1,
+                PRIMARY KEY (user_id, role_key)
+            )
+        """)
+
+
 
 async def next_counter(name: str) -> int:
     """Увеличивает счётчик на 1 и возвращает новое значение."""

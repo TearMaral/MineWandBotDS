@@ -75,7 +75,7 @@ MineWandBotDS/
 ├── .env.example            # Шаблон переменных окружения
 ├── .gitignore              # Исключения Git (.env, database.db, venv, __pycache__)
 └── requirements.txt        # Список зависимостей Python
-
+```
 Установка и локальный запуск (для разработчиков)
 1. Клонирование репозитория
 git clone [https://github.com/TearMaral/MineWandBotDS.git](https://github.com/TearMaral/MineWandBotDS.git)
@@ -156,3 +156,5 @@ python main.py
  * Конфигурация: Все ID каналов, категорий и ролей хранятся исключительно в config.py.
  * Новые модули: Для разработки новой системы скопируйте cogs/_example.py, переименуйте без нижнего подчёркивания (cogs/название.py) и протестируйте командой !reload название.
  * Ветки Git: Перед началом работы над новой функцией создавайте отдельную ветку (git checkout -b feature/название-фичи), а после проверки делайте Pull Request в main.
+
+ ---

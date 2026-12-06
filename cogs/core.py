@@ -78,7 +78,6 @@ class CoreCog(commands.Cog):
         await ctx.send("🛑 Останавливаю бота...")
         await self.bot.close()
 
-
     @commands.command(name="sync")
     async def sync_tree(self, ctx: commands.Context):
         """Принудительно обновляет слэш-команды (/) на сервере."""

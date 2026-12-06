@@ -221,3 +221,19 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# Локальные секреты и база данных бота
+.env
+*.db
+*.sqlite
+*.sqlite3
+
+# Окружение и кэш
+venv/
+.venv/
+__pycache__/
+*.py[cod]
+
+# Настройки редакторов
+.vscode/
+.idea/

@@ -49,7 +49,7 @@ async def init_db():
 
         await db.commit()
 
-                # 5. Доступ к каналам анкет (таймер на 30 мин + кулдаун 24 часа)
+        # 5. Доступ к каналам анкет (таймер на 30 мин + кулдаун 24 часа)
         await db.execute("""
             CREATE TABLE IF NOT EXISTS apply_access (
                 user_id INTEGER NOT NULL,
@@ -58,6 +58,25 @@ async def init_db():
                 cooldown_until REAL NOT NULL,
                 active INTEGER NOT NULL DEFAULT 1,
                 PRIMARY KEY (user_id, role_key)
+            )
+        """)
+
+        # 6. Предупреждения (варны) модерации
+        await db.execute("""
+            CREATE TABLE IF NOT EXISTS warns (
+                warn_id INTEGER PRIMARY KEY AUTOINCREMENT,
+                user_id INTEGER NOT NULL,
+                moderator_id INTEGER NOT NULL,
+                reason TEXT NOT NULL,
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            )
+        """)
+        
+        # 7. Учёт времени персонала в голосовых каналах (в секундах)
+        await db.execute("""
+            CREATE TABLE IF NOT EXISTS staff_voice_time (
+                user_id INTEGER PRIMARY KEY,
+                total_seconds INTEGER NOT NULL DEFAULT 0
             )
         """)
 

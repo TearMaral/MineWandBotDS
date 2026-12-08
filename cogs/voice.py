@@ -11,7 +11,7 @@ from utils.checks import is_boss
 class RenameModal(discord.ui.Modal, title="Переименовать голосовой канал"):
     new_name = discord.ui.TextInput(
         label="Новое название комнаты",
-        placeholder="Например: Строим спавн",
+        placeholder="Например: Строим спавн / Играем в BedWars",
         min_length=1,
         max_length=40,
         required=True,
@@ -60,7 +60,67 @@ class LimitModal(discord.ui.Modal, title="Лимит участников"):
         )
 
 
-# --- ВЫПАДАЮЩИЕ СПИСКИ ---
+# --- ВЫПАДАЮЩИЕ СПИСКИ УПРАВЛЕНИЯ УЧАСТНИКАМИ ---
+
+class PermitUserView(discord.ui.View):
+    def __init__(self, channel: discord.VoiceChannel):
+        super().__init__(timeout=60)
+        self.channel = channel
+
+    @discord.ui.select(
+        cls=discord.ui.UserSelect,
+        placeholder="Выберите игрока, которому разрешить вход...",
+        min_values=1,
+        max_values=1,
+    )
+    async def select_user(self, interaction: discord.Interaction, select: discord.ui.UserSelect):
+        target = select.values[0]
+        if not isinstance(target, discord.Member):
+            return await interaction.response.send_message("❌ Пользователь не найден на сервере.", ephemeral=True)
+
+        await self.channel.set_permissions(
+            target,
+            view_channel=True,
+            connect=True,
+            speak=True,
+            send_messages=True,
+        )
+        await interaction.response.send_message(
+            f"✅ Игроку {target.mention} выдан персональный доступ в комнату **{self.channel.name}** (даже если она закрыта или скрыта).",
+            ephemeral=True,
+        )
+
+
+class RejectUserView(discord.ui.View):
+    def __init__(self, channel: discord.VoiceChannel):
+        super().__init__(timeout=60)
+        self.channel = channel
+
+    @discord.ui.select(
+        cls=discord.ui.UserSelect,
+        placeholder="Выберите игрока, у которого забрать доступ...",
+        min_values=1,
+        max_values=1,
+    )
+    async def select_user(self, interaction: discord.Interaction, select: discord.ui.UserSelect):
+        target = select.values[0]
+        if not isinstance(target, discord.Member):
+            return await interaction.response.send_message("❌ Пользователь не найден.", ephemeral=True)
+        if target.id == interaction.user.id:
+            return await interaction.response.send_message("❌ Нельзя забрать доступ у самого себя.", ephemeral=True)
+
+        await self.channel.set_permissions(target, connect=False, view_channel=False)
+        if target.voice and target.voice.channel == self.channel:
+            try:
+                await target.move_to(None)
+            except discord.Forbidden:
+                pass
+
+        await interaction.response.send_message(
+            f"🚫 Доступ игрока {target.mention} в комнату **{self.channel.name}** заблокирован.",
+            ephemeral=True,
+        )
+
 
 class KickSelectView(discord.ui.View):
     def __init__(self, channel: discord.VoiceChannel):
@@ -69,7 +129,7 @@ class KickSelectView(discord.ui.View):
 
     @discord.ui.select(
         cls=discord.ui.UserSelect,
-        placeholder="Выберите участника для исключения...",
+        placeholder="Выберите участника для исключения из комнаты...",
         min_values=1,
         max_values=1,
     )
@@ -90,6 +150,41 @@ class KickSelectView(discord.ui.View):
             f"👢 Пользователь {target.mention} исключён и заблокирован для входа в эту комнату.",
             ephemeral=True,
         )
+
+
+class VoiceMuteSelectView(discord.ui.View):
+    def __init__(self, channel: discord.VoiceChannel):
+        super().__init__(timeout=60)
+        self.channel = channel
+
+    @discord.ui.select(
+        cls=discord.ui.UserSelect,
+        placeholder="Выберите участника для мута/размута микрофона в комнате...",
+        min_values=1,
+        max_values=1,
+    )
+    async def select_user(self, interaction: discord.Interaction, select: discord.ui.UserSelect):
+        target = select.values[0]
+        if not isinstance(target, discord.Member):
+            return await interaction.response.send_message("❌ Пользователь не найден.", ephemeral=True)
+        if target.id == interaction.user.id:
+            return await interaction.response.send_message("❌ Нельзя заглушить самого себя.", ephemeral=True)
+
+        current_overwrite = self.channel.overwrites_for(target)
+        new_speak = False if current_overwrite.speak is not False else True
+        await self.channel.set_permissions(target, speak=new_speak)
+
+        # Переподключение не требуем, но если игрок в канале и имеет права — информируем
+        if new_speak:
+            await interaction.response.send_message(
+                f"🔊 Игроку {target.mention} снова разрешено говорить в этой комнате.",
+                ephemeral=True,
+            )
+        else:
+            await interaction.response.send_message(
+                f"🔇 Игроку {target.mention} запрещено говорить в этой комнате (перезаход в канал применит запрет).",
+                ephemeral=True,
+            )
 
 
 class TransferSelectView(discord.ui.View):
@@ -116,13 +211,20 @@ class TransferSelectView(discord.ui.View):
             )
 
         await self.cog.set_owner(self.channel.id, target.id)
-        await self.channel.set_permissions(target, manage_channels=True, move_members=True, connect=True)
+        await self.channel.set_permissions(
+            target,
+            manage_channels=True,
+            move_members=True,
+            connect=True,
+            view_channel=True,
+            send_messages=True,
+        )
         await interaction.response.send_message(
             f"👑 Права владельца канала переданы пользователю {target.mention}.", ephemeral=True
         )
 
 
-# --- ГЛАВНАЯ ПАНЕЛЬ УПРАВЛЕНИЯ ГК ---
+# --- ГЛАВНАЯ ИНТЕРАКТИВНАЯ ДОСКА УПРАВЛЕНИЯ ГК (10 КНОПОК В 2 РЯДА) ---
 
 class VoiceControlView(discord.ui.View):
     def __init__(self, cog: "VoiceCog"):
@@ -139,51 +241,120 @@ class VoiceControlView(discord.ui.View):
 
         channel = member.voice.channel
         owner_id = await self.cog.get_owner(channel.id)
-        if owner_id != member.id:
+        if owner_id is None:
             await interaction.response.send_message(
-                "❌ Управлять настройками может только создатель этого голосового канала.", ephemeral=True
+                "❌ Этот голосовой канал не является приватной комнатой.", ephemeral=True
+            )
+            return None
+
+        if owner_id != member.id and not is_boss(member):
+            await interaction.response.send_message(
+                f"❌ Управлять настройками может только владелец комнаты (<@{owner_id}>).",
+                ephemeral=True,
             )
             return None
 
         return channel
 
-    @discord.ui.button(label="Название", emoji="✏️", style=discord.ButtonStyle.secondary, custom_id="mw_vc_rename")
+    # === РЯД 1: НАСТРОЙКА КОМНАТЫ И ПРИВАТНОСТЬ ===
+
+    @discord.ui.button(label="Название", emoji="✏️", style=discord.ButtonStyle.secondary, custom_id="mw_vc_rename", row=0)
     async def btn_rename(self, interaction: discord.Interaction, button: discord.ui.Button):
         channel = await self._get_owned_channel(interaction)
         if channel:
             await interaction.response.send_modal(RenameModal(channel))
 
-    @discord.ui.button(label="Лимит", emoji="👥", style=discord.ButtonStyle.secondary, custom_id="mw_vc_limit")
+    @discord.ui.button(label="Лимит", emoji="👥", style=discord.ButtonStyle.secondary, custom_id="mw_vc_limit", row=0)
     async def btn_limit(self, interaction: discord.Interaction, button: discord.ui.Button):
         channel = await self._get_owned_channel(interaction)
         if channel:
             await interaction.response.send_modal(LimitModal(channel))
 
-    @discord.ui.button(label="Закрыть", emoji="🔒", style=discord.ButtonStyle.secondary, custom_id="mw_vc_lock")
+    @discord.ui.button(label="Закрыть", emoji="🔒", style=discord.ButtonStyle.secondary, custom_id="mw_vc_lock", row=0)
     async def btn_lock(self, interaction: discord.Interaction, button: discord.ui.Button):
         channel = await self._get_owned_channel(interaction)
-        if channel:
+        if channel and interaction.guild:
             await channel.set_permissions(interaction.guild.default_role, connect=False)
+            verified_role = interaction.guild.get_role(getattr(config, "ROLE_VERIFIED", 0))
+            if verified_role:
+                await channel.set_permissions(verified_role, connect=False)
             await interaction.response.send_message("🔒 Комната закрыта для входа других участников.", ephemeral=True)
 
-    @discord.ui.button(label="Открыть", emoji="🔓", style=discord.ButtonStyle.secondary, custom_id="mw_vc_unlock")
+    @discord.ui.button(label="Открыть", emoji="🔓", style=discord.ButtonStyle.secondary, custom_id="mw_vc_unlock", row=0)
     async def btn_unlock(self, interaction: discord.Interaction, button: discord.ui.Button):
         channel = await self._get_owned_channel(interaction)
-        if channel:
-            await channel.set_permissions(interaction.guild.default_role, connect=True)
-            await interaction.response.send_message("🔓 Комната снова открыта для всех.", ephemeral=True)
+        if channel and interaction.guild:
+            await channel.set_permissions(interaction.guild.default_role, connect=True, view_channel=True)
+            verified_role = interaction.guild.get_role(getattr(config, "ROLE_VERIFIED", 0))
+            if verified_role:
+                await channel.set_permissions(verified_role, connect=True, view_channel=True)
+            await interaction.response.send_message("🔓 Комната снова открыта и видна всем.", ephemeral=True)
 
-    @discord.ui.button(label="Передать", emoji="👑", style=discord.ButtonStyle.primary, custom_id="mw_vc_transfer")
+    @discord.ui.button(label="Скрыть / Показать", emoji="👁️", style=discord.ButtonStyle.secondary, custom_id="mw_vc_hide", row=0)
+    async def btn_hide_toggle(self, interaction: discord.Interaction, button: discord.ui.Button):
+        channel = await self._get_owned_channel(interaction)
+        if not channel or not interaction.guild:
+            return
+
+        current_view = channel.overwrites_for(interaction.guild.default_role).view_channel
+        new_view = False if current_view is not False else True
+
+        await channel.set_permissions(interaction.guild.default_role, view_channel=new_view)
+        verified_role = interaction.guild.get_role(getattr(config, "ROLE_VERIFIED", 0))
+        if verified_role:
+            await channel.set_permissions(verified_role, view_channel=new_view)
+
+        if new_view:
+            await interaction.response.send_message("👁️ Комната снова **отображается** в списке каналов.", ephemeral=True)
+        else:
+            await interaction.response.send_message(
+                "🙈 Комната **скрыта** от других участников (те, кто уже внутри или добавлен через «Пустить игрока», её видят).",
+                ephemeral=True,
+            )
+
+    # === РЯД 2: УПРАВЛЕНИЕ ИГРОКАМИ И ВЛАДЕНИЕМ ===
+
+    @discord.ui.button(label="Пустить игрока", emoji="✅", style=discord.ButtonStyle.success, custom_id="mw_vc_permit", row=1)
+    async def btn_permit(self, interaction: discord.Interaction, button: discord.ui.Button):
+        channel = await self._get_owned_channel(interaction)
+        if channel:
+            await interaction.response.send_message(
+                "Выберите игрока, которому разрешить вход в комнату:",
+                view=PermitUserView(channel),
+                ephemeral=True,
+            )
+
+    @discord.ui.button(label="Забрать доступ", emoji="🚫", style=discord.ButtonStyle.secondary, custom_id="mw_vc_reject", row=1)
+    async def btn_reject(self, interaction: discord.Interaction, button: discord.ui.Button):
+        channel = await self._get_owned_channel(interaction)
+        if channel:
+            await interaction.response.send_message(
+                "Выберите игрока, которому закрыть доступ и видимость комнаты:",
+                view=RejectUserView(channel),
+                ephemeral=True,
+            )
+
+    @discord.ui.button(label="Мут в комнате", emoji="🔇", style=discord.ButtonStyle.secondary, custom_id="mw_vc_mute", row=1)
+    async def btn_mute_user(self, interaction: discord.Interaction, button: discord.ui.Button):
+        channel = await self._get_owned_channel(interaction)
+        if channel:
+            await interaction.response.send_message(
+                "Выберите участника для блокировки/разблокировки микрофона в комнате:",
+                view=VoiceMuteSelectView(channel),
+                ephemeral=True,
+            )
+
+    @discord.ui.button(label="Передать", emoji="👑", style=discord.ButtonStyle.primary, custom_id="mw_vc_transfer", row=1)
     async def btn_transfer(self, interaction: discord.Interaction, button: discord.ui.Button):
         channel = await self._get_owned_channel(interaction)
         if channel:
             await interaction.response.send_message(
-                "Выберите участника из вашей комнаты:",
+                "Выберите нового владельца из участников вашей комнаты:",
                 view=TransferSelectView(self.cog, channel),
                 ephemeral=True,
             )
 
-    @discord.ui.button(label="Выгнать", emoji="👢", style=discord.ButtonStyle.danger, custom_id="mw_vc_kick")
+    @discord.ui.button(label="Выгнать", emoji="👢", style=discord.ButtonStyle.danger, custom_id="mw_vc_kick", row=1)
     async def btn_kick(self, interaction: discord.Interaction, button: discord.ui.Button):
         channel = await self._get_owned_channel(interaction)
         if channel:
@@ -201,7 +372,6 @@ class VoiceCog(commands.Cog):
         self.bot = bot
         self.bot.add_view(VoiceControlView(self))
 
-    # Методы работы с таблицей temp_voices в SQLite
     async def get_owner(self, channel_id: int) -> int | None:
         async with aiosqlite.connect(DB_PATH) as db:
             async with db.execute("SELECT owner_id FROM temp_voices WHERE channel_id = ?", (channel_id,)) as cursor:
@@ -251,46 +421,80 @@ class VoiceCog(commands.Cog):
         if after.channel and after.channel.id == config.VC_CREATOR:
             category = self.bot.get_channel(config.CAT_VOICE)
             overwrites = {
-                member: discord.PermissionOverwrite(manage_channels=True, move_members=True, connect=True),
+                member: discord.PermissionOverwrite(
+                    manage_channels=True,
+                    move_members=True,
+                    connect=True,
+                    view_channel=True,
+                    send_messages=True,
+                ),
             }
             new_channel = await member.guild.create_voice_channel(
                 name=f"🔊 {member.display_name}",
-                category=category,
+                category=category if isinstance(category, discord.CategoryChannel) else None,
                 overwrites=overwrites,
                 reason="Создание временного голосового канала",
             )
             await self.set_owner(new_channel.id, member.id)
             await member.move_to(new_channel)
 
-        # 2. Игрок вышел из временного канала -> удаляем, если там никого не осталось
-        if before.channel:
+        # 2. Обработка выхода из временного канала
+        if before.channel and before.channel != after.channel:
             owner_id = await self.get_owner(before.channel.id)
-            if owner_id is not None and len(before.channel.members) == 0:
-                await self.remove_channel_record(before.channel.id)
-                try:
-                    await before.channel.delete(reason="Временный голосовой канал опустел")
-                except discord.NotFound:
-                    pass
+            if owner_id is not None:
+                human_members = [m for m in before.channel.members if not m.bot]
+                if len(human_members) == 0:
+                    # Комната опустела — удаляем её и запись в БД
+                    await self.remove_channel_record(before.channel.id)
+                    try:
+                        await before.channel.delete(reason="Временный голосовой канал опустел")
+                    except (discord.NotFound, discord.Forbidden):
+                        pass
+                elif owner_id == member.id:
+                    # Создатель вышел, но в комнате остались люди — передаём права первому участнику
+                    new_owner = human_members[0]
+                    await self.set_owner(before.channel.id, new_owner.id)
+                    try:
+                        await before.channel.set_permissions(
+                            new_owner,
+                            manage_channels=True,
+                            move_members=True,
+                            connect=True,
+                            view_channel=True,
+                            send_messages=True,
+                        )
+                        await before.channel.send(
+                            f"👑 Создатель комнаты вышел — права управления переданы {new_owner.mention}."
+                        )
+                    except discord.Forbidden:
+                        pass
 
     @commands.command(name="войспанель")
     async def send_voice_panel(self, ctx: commands.Context):
-        """Публикует панель управления голосовыми каналами (только для руководства)."""
-        if not is_boss(ctx.author):
+        """Публикует расширенную панель управления голосовыми каналами (только для руководства)."""
+        if not isinstance(ctx.author, discord.Member) or not is_boss(ctx.author):
             return await ctx.send("❌ Недостаточно прав.", delete_after=5)
 
         embed = discord.Embed(
-            title="🎙️ Управление приватным голосовым каналом",
+            title="🎙️ Интерактивная доска управления голосовым каналом",
             description=(
                 f"Чтобы создать собственную комнату, зайдите в <#{config.VC_CREATOR}>.\n"
-                "После перемещения вы сможете настроить её с помощью кнопок ниже:\n\n"
+                "Находясь внутри своей комнаты, используйте кнопки ниже:\n\n"
+                "**Настройка комнаты:**\n"
                 "✏️ **Название** — изменить имя комнаты\n"
-                "👥 **Лимит** — ограничить количество мест\n"
-                "🔒 **Закрыть / 🔓 Открыть** — управлять доступом в комнату\n"
-                "👑 **Передать** — передать права создателя другому участнику\n"
-                "👢 **Выгнать** — исключить игрока из комнаты"
+                "👥 **Лимит** — задать максимальное количество участников (0–99)\n"
+                "🔒 **Закрыть / 🔓 Открыть** — закрыть или открыть вход в комнату\n"
+                "👁️ **Скрыть / Показать** — спрятать комнату из общего списка каналов\n\n"
+                "**Управление участниками:**\n"
+                "✅ **Пустить игрока** — дать доступ конкретному игроку (даже в закрытую/скрытую комнату)\n"
+                "🚫 **Забрать доступ** — заблокировать вход и видимость комнаты для игрока\n"
+                "🔇 **Мут в комнате** — запретить или разрешить игроку говорить\n"
+                "👑 **Передать** — передать права владельца другому участнику\n"
+                "👢 **Выгнать** — кикнуть игрока из комнаты"
             ),
             color=discord.Color.blurple(),
         )
+        embed.set_footer(text="MineWand Voice System • Если создатель выйдет, права перейдут следующему участнику")
         await ctx.send(embed=embed, view=VoiceControlView(self))
         try:
             await ctx.message.delete()

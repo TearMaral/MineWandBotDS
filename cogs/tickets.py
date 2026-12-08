@@ -6,11 +6,23 @@ import config
 from database import DB_PATH, next_counter
 from utils.checks import is_staff
 
+# key: (Название, Описание, список ID ролей для пинга при создании)
 TICKET_CATEGORIES = {
-    "question": ("❓ Общий вопрос", "Вопросы по игре, правилам и механикам сервера"),
-    "report": ("🚨 Жалоба", "Жалоба на нарушение правил игроком или персоналом"),
-    "bug": ("🐞 Баг-репорт", "Сообщение об ошибке на сервере или в Discord"),
-#    "donate": ("💎 Проблема с донатом", "Вопросы по покупкам, привилегиям и оплате"),
+    "question": (
+        "❓ Общий вопрос",
+        "Вопросы по игре, правилам и механикам сервера",
+        [config.ROLE_TICKETS_SUPPORT, config.ROLE_MODERATOR_DS, config.ROLE_MODERATOR],
+    ),
+    "report": (
+        "🚨 Жалоба",
+        "Жалоба на нарушение правил игроком или персоналом",
+        [config.ROLE_CURATOR_MOD, config.ROLE_MODERATOR_DS, config.ROLE_MODERATOR],
+    ),
+    "bug": (
+        "🐞 Баг-репорт",
+        "Сообщение об ошибке на сервере или в Discord",
+        [config.ROLE_LEAD_TECH_ADMIN, config.ROLE_TECH_ADMIN],
+    ),
 }
 
 
@@ -44,7 +56,6 @@ class TicketCreateModal(discord.ui.Modal):
         if not guild or not isinstance(member, discord.Member):
             return
 
-        # Проверяем, нет ли у игрока уже открытого тикета
         async with aiosqlite.connect(DB_PATH) as db:
             async with db.execute(
                 "SELECT channel_id FROM tickets WHERE user_id = ? AND status = 'open'",
@@ -63,7 +74,7 @@ class TicketCreateModal(discord.ui.Modal):
         await interaction.response.defer(ephemeral=True)
 
         ticket_num = await next_counter("tickets")
-        cat_label = TICKET_CATEGORIES[self.category_key][0]
+        cat_label, _, ping_role_ids = TICKET_CATEGORIES[self.category_key]
 
         base_channel = guild.get_channel(config.CH_TICKETS)
         category = base_channel.category if isinstance(base_channel, discord.TextChannel) else None
@@ -79,7 +90,9 @@ class TicketCreateModal(discord.ui.Modal):
         }
 
         staff_role_ids = set(
-            config.BOSS_ROLES + [config.ROLE_TICKETS_SUPPORT, config.ROLE_MODERATOR_DS, config.ROLE_MODERATOR]
+            config.BOSS_ROLES
+            + [config.ROLE_TICKETS_SUPPORT, config.ROLE_MODERATOR_DS, config.ROLE_MODERATOR]
+            + ping_role_ids
         )
         for role_id in staff_role_ids:
             role = guild.get_role(role_id)
@@ -115,11 +128,12 @@ class TicketCreateModal(discord.ui.Modal):
             color=discord.Color.blurple(),
             timestamp=discord.utils.utcnow(),
         )
-        embed.set_footer(text="Ожидайте ответа модерации. Вы можете прикрепить скриншоты в этот чат.")
+        embed.set_footer(text="Ожидайте ответа ответственного отдела. Вы можете прикрепить скриншоты в этот чат.")
 
-        mod_ping = f"<@&{config.ROLE_MODERATOR_DS}> <@&{config.ROLE_MODERATOR}>"
+        # Пингуем строго роли, привязанные к выбранной категории тикета
+        pings = " ".join(f"<@&{r_id}>" for r_id in ping_role_ids if r_id)
         await ticket_channel.send(
-            content=f"{member.mention} | {mod_ping}",
+            content=f"{member.mention} | {pings}" if pings else member.mention,
             embed=embed,
             view=TicketManageView(),
         )
@@ -159,7 +173,6 @@ class TicketCloseModal(discord.ui.Modal, title="Закрытие обращен�
             f"🔒 Обращение закрывается...\n**Причина:** {close_reason}"
         )
 
-        # Формируем транскрипт сообщений
         lines = [
             f"=== АРХИВ ОБРАЩЕНИЯ #{self.ticket_id:04d} ===",
             f"Категория: {self.category}",
@@ -177,14 +190,12 @@ class TicketCloseModal(discord.ui.Modal, title="Закрытие обращен�
         transcript_bytes = io.BytesIO("\n".join(lines).encode("utf-8"))
         transcript_file = discord.File(transcript_bytes, filename=f"ticket-{self.ticket_id:04d}.txt")
 
-        # Обновляем статус в БД
         async with aiosqlite.connect(DB_PATH) as db:
             await db.execute("UPDATE tickets SET status = 'closed' WHERE ticket_id = ?", (self.ticket_id,))
             await db.commit()
 
         author = guild.get_member(self.author_id)
 
-        # Отправляем архив в #архив-обращений
         archive_ch = guild.get_channel(config.CH_TICKET_ARCHIVE)
         if isinstance(archive_ch, discord.TextChannel):
             author_text = author.mention if author else f"`{self.author_id}`"
@@ -201,7 +212,6 @@ class TicketCloseModal(discord.ui.Modal, title="Закрытие обращен�
             )
             await archive_ch.send(embed=archive_embed, file=transcript_file)
 
-        # Уведомляем автора обращения в ЛС (если ЛС открыты и закрыл не сам автор)
         if author and author.id != interaction.user.id:
             try:
                 dm_embed = discord.Embed(
@@ -232,7 +242,7 @@ class TicketCategorySelect(discord.ui.Select):
                 value=key,
                 description=desc,
             )
-            for key, (label, desc) in TICKET_CATEGORIES.items()
+            for key, (label, desc, _) in TICKET_CATEGORIES.items()
         ]
         super().__init__(
             placeholder="Выберите тему вашего обращения...",
@@ -274,7 +284,7 @@ class TicketManageView(discord.ui.View):
         button.label = f"В работе: {interaction.user.display_name}"[:80]
         await interaction.message.edit(view=self)
         await interaction.response.send_message(
-            f"✋ Модератор {interaction.user.mention} принял обращение в работу."
+            f"✋ Сотрудник {interaction.user.mention} принял обращение в работу."
         )
 
     @discord.ui.button(
@@ -304,10 +314,9 @@ class TicketManageView(discord.ui.View):
         is_author = interaction.user.id == author_id
         if not is_author and not is_staff(interaction.user):
             return await interaction.response.send_message(
-                "❌ Закрыть обращение может только его автор или модератор.", ephemeral=True
+                "❌ Закрыть обращение может только его автор или сотрудник персонала.", ephemeral=True
             )
 
-        # Открываем модальное окно ввода причины закрытия
         await interaction.response.send_modal(TicketCloseModal(ticket_id, author_id, category))
 
 
@@ -330,11 +339,10 @@ class TicketsCog(commands.Cog):
             title="📝 Служба поддержки MineWand",
             description=(
                 "Столкнулись с проблемой, нашли баг или хотите подать жалобу?\n"
-                "Выберите подходящую тему в меню ниже — бот создаст приватный чат с модерацией.\n\n"
+                "Выберите подходящую тему в меню ниже — бот создаст приватный чат с нужным отделом.\n\n"
                 "❓ **Общий вопрос** — помощь по игре и правилам\n"
                 "🚨 **Жалоба** — сообщить о нарушителе\n"
-                "🐞 **Баг-репорт** — передать ошибку разработчикам\n"
-#                "💎 **Проблема с донатом** — вопросы по покупкам"
+                "🐞 **Баг-репорт** — передать ошибку технической администрации"
             ),
             color=discord.Color.blurple(),
         )

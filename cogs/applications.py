@@ -2,20 +2,21 @@ import time
 import asyncio
 import aiosqlite
 import discord
+from discord import app_commands
 from discord.ext import commands, tasks
 import config
 from database import DB_PATH, next_counter
 from utils.checks import is_boss
 
 # Настройки анкет:
-# key: (Название, ID канала, ID целевой роли, ID временной роли "Заявка ...", ID куратора, список вопросов)
+# key: (Название, ID канала анкеты, ID выдаваемой роли, ID временной роли доступа, ID главы отдела, список вопросов)
 FORMS_CONFIG = {
     "moderator": (
         "Модератор",
         config.CH_FORM_MOD,
         config.ROLE_MODERATOR,
         config.ROLE_APPLY_MOD,
-        config.ROLE_CURATOR_MOD,
+        config.ROLE_CURATOR_MOD,  # Принимает только Гл. Модер (+ Владелец / Админ)
         [
             "Ваше настоящее имя и игровой ник?",
             "Ваш возраст?",
@@ -31,7 +32,7 @@ FORMS_CONFIG = {
         config.CH_FORM_BUILDER,
         config.ROLE_BUILDER,
         config.ROLE_APPLY_BUILDER,
-        config.ROLE_CURATOR_BUILDER,
+        config.ROLE_CURATOR_BUILDER,  # Принимает только Гл. Билдер (+ Владелец / Админ)
         [
             "Ваше настоящее имя?",
             "Ваш возраст?",
@@ -43,12 +44,27 @@ FORMS_CONFIG = {
             "Отправьте нам скриншоты ваших лучших построек (можно прикрепить картинку или ссылку).",
         ],
     ),
+    "techadmin": (
+        "Тех. Админ",
+        config.CH_FORM_TECH_ADMIN,
+        config.ROLE_TECH_ADMIN,
+        config.ROLE_APPLY_TECH_ADMIN,
+        config.ROLE_LEAD_TECH_ADMIN,  # Принимает только Гл. Тех. Админ (+ Владелец / Админ)
+        [
+            "Ваше настоящее имя и игровой ник?",
+            "Ваш возраст?",
+            "Какой у вас опыт настройки сборок Minecraft (Paper/Velocity/BungeeCord), плагинов и Linux VDS?",
+            "Приходилось ли вам оптимизировать TPS, настраивать базы данных (MySQL/Redis) и защиту от крашей?",
+            "Примеры проектов, где вы работали техническим администратором:",
+            "Сколько времени в неделю готовы уделять проекту?",
+        ],
+    ),
     "tester": (
         "Тестер",
         config.CH_FORM_TESTER,
         config.ROLE_TESTER,
         config.ROLE_APPLY_TESTER,
-        config.ROLE_LEAD_TECH_ADMIN,
+        config.ROLE_LEAD_TECH_ADMIN,  # Принимает Гл. Тех. Админ (+ Владелец / Админ)
         [
             "Ваше настоящее имя и игровой ник?",
             "Ваш возраст?",
@@ -58,38 +74,50 @@ FORMS_CONFIG = {
             "Сколько времени в неделю вы готовы уделять тестам?",
         ],
     ),
-    "coder": (
-        "Разработчик",
-        config.CH_FORM_CODER,
-        config.ROLE_CODER,
-        config.ROLE_APPLY_CODER,
-        config.ROLE_CURATOR_CODER,
-        [
-            "Ваше настоящее имя и игровой ник?",
-            "Ваш возраст?",
-            "С какими языками программирования и API вы работаете (Java, Paper/Spigot, Python и т.д.)?",
-            "Сколько лет/месяцев вы занимаетесь разработкой?",
-            "Прикрепите ссылку на ваш GitHub / портфолио или примеры работ.",
-            "Сколько времени в неделю вы готовы уделять разработке для MineWand?",
-        ],
-    ),
 }
 
 
 def can_review_role(member: discord.Member, role_key: str) -> bool:
+    """Строгая проверка прав: Владелец / Администратор либо строго профильный глава отдела."""
+    if role_key not in FORMS_CONFIG:
+        return False
+
     if member.id == member.guild.owner_id or member.guild_permissions.administrator:
         return True
+
     member_role_ids = {r.id for r in member.roles}
-    if config.ROLE_ADMIN_DS in member_role_ids or getattr(config, "ROLE_OWNER", 0) in member_role_ids:
+    top_admins = {
+        getattr(config, "ROLE_OWNER", 0),
+        getattr(config, "ROLE_ADMIN_DS", 0),
+    }
+    if member_role_ids.intersection(top_admins):
         return True
-    if role_key in ("coder", "tester"):
-        tech_reviewers = {config.ROLE_CURATOR_CODER, config.ROLE_LEAD_TECH_ADMIN, config.ROLE_TECH_ADMIN}
-        return bool(member_role_ids.intersection(tech_reviewers))
-    curator_id = FORMS_CONFIG[role_key][4]
-    return curator_id in member_role_ids
+
+    required_head_role_id = FORMS_CONFIG[role_key][4]
+    return required_head_role_id in member_role_ids
 
 
-# --- ПАНЕЛЬ ВЫБОРА ДОЛЖНОСТИ В КАНАЛЕ #ЗАЯВКА (30 МИН ДОСТУП + 24 Ч КУЛДАУН) ---
+def get_reviewer_error_text(role_key: str) -> str:
+    role_title, _, _, _, head_role_id, _ = FORMS_CONFIG[role_key]
+    return (
+        f"❌ Рассматривать заявку на должность **{role_title}** может только "
+        f"<@&{head_role_id}>, <@&{config.ROLE_ADMIN_DS}> или <@&{config.ROLE_OWNER}>."
+    )
+
+
+async def send_app_log(guild: discord.Guild, embed: discord.Embed):
+    logs_id = getattr(config, "CH_LOGS", 0)
+    if not logs_id:
+        return
+    ch = guild.get_channel(logs_id)
+    if isinstance(ch, discord.TextChannel):
+        try:
+            await ch.send(embed=embed)
+        except discord.Forbidden:
+            pass
+
+
+# --- ПАНЕЛЬ ВЫБОРА ДОЛЖНОСТИ В КАНАЛЕ #ЗАЯВКА ---
 
 class RequestAccessView(discord.ui.View):
     def __init__(self):
@@ -103,7 +131,6 @@ class RequestAccessView(discord.ui.View):
 
         role_title, form_channel_id, target_role_id, apply_role_id, _, _ = FORMS_CONFIG[role_key]
 
-        # 1. Проверяем, нет ли уже этой должности
         if any(r.id == target_role_id for r in member.roles):
             return await interaction.response.send_message(
                 f"✅ У вас уже есть должность **{role_title}**!", ephemeral=True
@@ -111,7 +138,6 @@ class RequestAccessView(discord.ui.View):
 
         now = time.time()
 
-        # 2. Проверяем активный доступ и 24-часовой кулдаун в SQLite
         async with aiosqlite.connect(DB_PATH) as db:
             async with db.execute(
                 "SELECT expires_at, cooldown_until, active FROM apply_access WHERE user_id = ? AND role_key = ?",
@@ -150,8 +176,8 @@ class RequestAccessView(discord.ui.View):
                 ephemeral=True,
             )
 
-        expires_at = now + 30 * 60       # 30 минут доступа
-        cooldown_until = now + 24 * 3600  # 24 часа кулдаун
+        expires_at = now + 30 * 60
+        cooldown_until = now + 24 * 3600
 
         async with aiosqlite.connect(DB_PATH) as db:
             await db.execute(
@@ -185,9 +211,9 @@ class RequestAccessView(discord.ui.View):
     async def btn_tester(self, interaction: discord.Interaction, button: discord.ui.Button):
         await self._grant_access(interaction, "tester")
 
-    @discord.ui.button(label="Разработчик", emoji="💻", style=discord.ButtonStyle.primary, custom_id="mw_req_coder")
-    async def btn_coder(self, interaction: discord.Interaction, button: discord.ui.Button):
-        await self._grant_access(interaction, "coder")
+    @discord.ui.button(label="Тех. Админ", emoji="⚙️", style=discord.ButtonStyle.primary, custom_id="mw_req_techadmin")
+    async def btn_techadmin(self, interaction: discord.Interaction, button: discord.ui.Button):
+        await self._grant_access(interaction, "techadmin")
 
 
 # --- МОДАЛЬНОЕ ОКНО ПРИЧИНЫ ОТКАЗА ---
@@ -210,8 +236,14 @@ class RejectReasonModal(discord.ui.Modal, title="Отклонение заявк
 
     async def on_submit(self, interaction: discord.Interaction):
         guild = interaction.guild
-        if not guild:
+        if not guild or not isinstance(interaction.user, discord.Member):
             return
+
+        if not can_review_role(interaction.user, self.role_key):
+            return await interaction.response.send_message(
+                get_reviewer_error_text(self.role_key),
+                ephemeral=True,
+            )
 
         role_title, _, _, apply_role_id, _, _ = FORMS_CONFIG[self.role_key]
         reject_reason = self.reason.value.strip()
@@ -224,6 +256,13 @@ class RejectReasonModal(discord.ui.Modal, title="Отклонение заявк
                     await candidate.remove_roles(apply_role, reason=f"Заявка отклонена ({interaction.user})")
                 except discord.Forbidden:
                     pass
+
+        async with aiosqlite.connect(DB_PATH) as db:
+            await db.execute(
+                "UPDATE apply_access SET active = 0 WHERE user_id = ? AND role_key = ?",
+                (self.candidate_id, self.role_key),
+            )
+            await db.commit()
 
         embeds = self.message.embeds
         if embeds:
@@ -259,6 +298,21 @@ class RejectReasonModal(discord.ui.Modal, title="Отклонение заявк
             except discord.Forbidden:
                 pass
 
+        await send_app_log(
+            guild,
+            discord.Embed(
+                title="📋 Заявка отклонена",
+                description=(
+                    f"**Кандидат:** <@{self.candidate_id}> (`{self.candidate_id}`)\n"
+                    f"**Должность:** {role_title}\n"
+                    f"**Отклонил:** {interaction.user.mention}\n"
+                    f"**Причина:** {reject_reason}"
+                ),
+                color=discord.Color.red(),
+                timestamp=discord.utils.utcnow(),
+            ),
+        )
+
         await interaction.response.send_message("❌ Заявка отклонена, кандидат уведомлён.", ephemeral=True)
 
 
@@ -291,7 +345,7 @@ class AppAcceptButton(
 
         if not can_review_role(interaction.user, self.role_key):
             return await interaction.response.send_message(
-                "❌ Рассматривать эту заявку может только профильный куратор или администрация.",
+                get_reviewer_error_text(self.role_key),
                 ephemeral=True,
             )
 
@@ -315,6 +369,13 @@ class AppAcceptButton(
                 await candidate.remove_roles(apply_role, reason=f"Заявка одобрена ({interaction.user})")
             except discord.Forbidden:
                 pass
+
+        async with aiosqlite.connect(DB_PATH) as db:
+            await db.execute(
+                "UPDATE apply_access SET active = 0 WHERE user_id = ? AND role_key = ?",
+                (self.candidate_id, self.role_key),
+            )
+            await db.commit()
 
         embeds = interaction.message.embeds
         if embeds:
@@ -351,6 +412,20 @@ class AppAcceptButton(
         except discord.Forbidden:
             pass
 
+        await send_app_log(
+            guild,
+            discord.Embed(
+                title="📋 Заявка одобрена",
+                description=(
+                    f"**Кандидат:** {candidate.mention} (`{candidate.id}`)\n"
+                    f"**Должность:** {role_title}\n"
+                    f"**Принял:** {interaction.user.mention}"
+                ),
+                color=discord.Color.green(),
+                timestamp=discord.utils.utcnow(),
+            ),
+        )
+
         await interaction.response.send_message(
             f"✅ Пользователь {candidate.mention} принят на должность **{role_title}**!", ephemeral=True
         )
@@ -379,7 +454,7 @@ class AppDenyButton(
     async def callback(self, interaction: discord.Interaction):
         if not isinstance(interaction.user, discord.Member) or not can_review_role(interaction.user, self.role_key):
             return await interaction.response.send_message(
-                "❌ Рассматривать эту заявку может только профильный куратор или администрация.",
+                get_reviewer_error_text(self.role_key),
                 ephemeral=True,
             )
         await interaction.response.send_modal(
@@ -442,7 +517,6 @@ class ApplicationsCog(commands.Cog):
 
     @tasks.loop(seconds=30)
     async def check_expired_access(self):
-        """Каждые 30 секунд проверяет, у кого истекли 30 минут доступа к каналу анкеты."""
         now = time.time()
         async with aiosqlite.connect(DB_PATH) as db:
             async with db.execute(
@@ -480,149 +554,71 @@ class ApplicationsCog(commands.Cog):
     async def start_dm_application(self, interaction: discord.Interaction, role_key: str):
         member = interaction.user
         guild = interaction.guild
-        if not guild or not isinstance(member, discord.Member):
+        if not guild or not isinstance(member, discord.Member) or role_key not in FORMS_CONFIG:
             return
 
-        role_title, _, target_role_id, apply_role_id, curator_role_id, questions = FORMS_CONFIG[role_key]
+        role_title, _, target_role_id, apply_role_id, head_role_id, questions = FORMS_CONFIG[role_key]
 
         if any(r.id == target_role_id for r in member.roles):
             return await interaction.response.send_message(
-                f"✅ У вас уже есть роль **{role_title}**!", ephemeral=True
+                f"✅ У вас уже есть должность **{role_title}**!", ephemeral=True
             )
 
         if member.id in self.active_users:
             return await interaction.response.send_message(
-                "⏳ Вы уже заполняете анкету в личных сообщениях с ботом! Напишите `отмена` в ЛС, чтобы прервать.",
+                "⏳ Вы уже заполняете анкету в личных сообщениях! Завершите её или напишите `отмена`.",
                 ephemeral=True,
             )
 
         try:
-            dm_channel = await member.create_dm()
-            intro_embed = discord.Embed(
-                title=f"📝 Анкета на должность: {role_title}",
-                description=(
-                    "⚠️ **Внимание! При неправильном заполнении заявки она автоматически будет отклонена.**\n\n"
-                    f"Вам предстоит поочерёдно ответить на **{len(questions)}** вопросов.\n"
-                    "На каждый ответ даётся до 10 минут. Чтобы прервать заполнение, напишите `отмена`."
-                ),
-                color=discord.Color.blurple(),
+            dm = await member.create_dm()
+            await dm.send(
+                embed=discord.Embed(
+                    title=f"📝 Анкета на должность: {role_title}",
+                    description=(
+                        f"Отвечайте на вопросы по очереди в этом чате.\n"
+                        f"Всего вопросов: **{len(questions)}**.\n"
+                        f"Чтобы прервать заполнение, напишите `отмена`."
+                    ),
+                    color=discord.Color.blurple(),
+                )
             )
-            await dm_channel.send(embed=intro_embed)
         except discord.Forbidden:
             return await interaction.response.send_message(
-                "❌ **Не удалось отправить вам личное сообщение!**\n"
-                "Откройте ЛС от участников сервера в настройках конфиденциальности Discord и нажмите кнопку снова.",
+                "❌ Не удалось написать вам в ЛС! Разрешите личные сообщения от участников сервера в настройках Discord.",
                 ephemeral=True,
             )
 
+        self.active_users.add(member.id)
         await interaction.response.send_message(
-            "📩 Я отправил вопросы вам в **личные сообщения**! Перейдите в ЛС с ботом.",
+            f"📩 Анкета на должность **{role_title}** отправлена вам в личные сообщения!",
             ephemeral=True,
         )
 
-        self.active_users.add(member.id)
-        start_time = time.time()
         answers: list[tuple[str, str]] = []
-        image_urls: list[str] = []
-
-        def check(m: discord.Message) -> bool:
-            return m.author.id == member.id and m.channel.id == dm_channel.id
-
         try:
             for idx, question in enumerate(questions, start=1):
-                q_embed = discord.Embed(
-                    title=f"Вопрос {idx} из {len(questions)}",
-                    description=f"**{question}**",
-                    color=discord.Color.dark_theme(),
-                )
-                await dm_channel.send(embed=q_embed)
+                await dm.send(f"**Вопрос {idx}/{len(questions)}:** {question}")
 
-                try:
-                    reply: discord.Message = await self.bot.wait_for("message", check=check, timeout=600)
-                except asyncio.TimeoutError:
-                    await dm_channel.send("⏰ Время на ответ истекло (10 минут). Заполнение анкеты отменено.")
+                def check(m: discord.Message) -> bool:
+                    return m.author.id == member.id and m.channel.id == dm.id
+
+                msg = await self.bot.wait_for("message", check=check, timeout=1800)
+                if msg.content.strip().lower() in ("отмена", "cancel"):
+                    await dm.send("❌ Заполнение анкеты отменено.")
                     return
 
-                if reply.content.strip().lower() in ("отмена", "cancel"):
-                    await dm_channel.send("✖️ Заполнение анкеты отменено.")
-                    return
+                ans_text = msg.content.strip()
+                if msg.attachments:
+                    att_urls = "\n".join(a.url for a in msg.attachments)
+                    ans_text = f"{ans_text}\n{att_urls}".strip()
 
-                parts = []
-                if reply.content.strip():
-                    parts.append(reply.content.strip())
-                for att in reply.attachments:
-                    parts.append(att.url)
-                    if att.content_type and att.content_type.startswith("image/"):
-                        image_urls.append(att.url)
+                answers.append((question, ans_text or "—"))
 
-                answer_text = "\n".join(parts) if parts else "—"
-                answers.append((question, answer_text))
-
-            elapsed_sec = max(1, int(time.time() - start_time))
-            duration_str = f"{elapsed_sec}s" if elapsed_sec < 60 else f"{elapsed_sec // 60}m {elapsed_sec % 60}s"
-            app_num = await next_counter("applications")
-
-            answers_embed = discord.Embed(
-                title=f"📋 Анкета: {role_title}",
-                color=discord.Color.dark_embed(),
-            )
-            for q_text, a_text in answers:
-                safe_ans = a_text[:1000].replace("```", "'''")
-                answers_embed.add_field(
-                    name=q_text[:256],
-                    value=f"```{safe_ans}```",
-                    inline=False,
-                )
-
-            joined_str = (
-                f"{discord.utils.format_dt(member.joined_at, style='d')} "
-                f"({discord.utils.format_dt(member.joined_at, style='R')})"
-                if member.joined_at
-                else "Неизвестно"
-            )
-            created_str = (
-                f"{discord.utils.format_dt(member.created_at, style='d')} "
-                f"({discord.utils.format_dt(member.created_at, style='R')})"
-            )
-
-            info_embed = discord.Embed(
-                title=f"Sent {discord.utils.format_dt(discord.utils.utcnow(), style='R')}",
-                description=(
-                    f"⏳ **completed in:** `{duration_str}`\n"
-                    f"📥 **joined server:** {joined_str}\n"
-                    f"🎂 **user created:** {created_str}\n"
-                    f"[{member.mention}]"
-                ),
-                color=discord.Color.blurple(),
-            )
-            info_embed.set_thumbnail(url=member.display_avatar.url)
-            if image_urls:
-                info_embed.set_image(url=image_urls[0])
-            info_embed.set_footer(text=f"# {app_num} - {member.name} ID {member.id}")
-
-            review_channel = guild.get_channel(config.CH_APP_REVIEW)
-            if isinstance(review_channel, discord.TextChannel):
-                ping = f"<@&{curator_role_id}>"
-                if role_key in ("coder", "tester"):
-                    ping += f" <@&{config.ROLE_LEAD_TECH_ADMIN}> <@&{config.ROLE_TECH_ADMIN}>"
-                if curator_role_id != config.ROLE_ADMIN_DS:
-                    ping += f" <@&{config.ROLE_ADMIN_DS}>"
-
-                msg = await review_channel.send(
-                    content=ping,
-                    embeds=[answers_embed, info_embed],
-                    view=ApplicationReviewView(member.id, role_key),
-                )
-                try:
-                    await msg.create_thread(name=f"{member.name}"[:100], auto_archive_duration=10080)
-                except discord.Forbidden:
-                    pass
-
-            # Сразу снимаем временную роль доступа после успешной отправки анкеты
             apply_role = guild.get_role(apply_role_id)
             if apply_role and apply_role in member.roles:
                 try:
-                    await member.remove_roles(apply_role, reason="Анкета успешно заполнена и отправлена")
+                    await member.remove_roles(apply_role, reason="Анкета успешно заполнена")
                 except discord.Forbidden:
                     pass
 
@@ -633,61 +629,148 @@ class ApplicationsCog(commands.Cog):
                 )
                 await db.commit()
 
-            await dm_channel.send(
-                "✅ **Ваша заявка успешно отправлена на рассмотрение!**\n"
-                "Доступ к каналу анкеты закрыт. Ожидайте решения куратора — результат придёт вам в личные сообщения."
+            review_channel = guild.get_channel(config.CH_APP_REVIEW)
+            if not isinstance(review_channel, discord.TextChannel):
+                await dm.send("⚠️ Канал проверки заявок временно недоступен. Обратитесь к администрации.")
+                return
+
+            app_num = await next_counter("applications")
+            embed = discord.Embed(
+                title=f"📋 Заявка #{app_num} • {role_title}",
+                description=(
+                    f"**Кандидат:** {member.mention} (`{member}` / `{member.id}`)\n"
+                    f"**На аккаунте с:** {discord.utils.format_dt(member.created_at, style='D')}\n"
+                    f"**На сервере с:** {discord.utils.format_dt(member.joined_at, style='R') if member.joined_at else '—'}\n"
+                    f"**Рассматривает:** <@&{head_role_id}>"
+                ),
+                color=discord.Color.blurple(),
+                timestamp=discord.utils.utcnow(),
             )
+            embed.set_thumbnail(url=member.display_avatar.url)
+
+            for q_text, a_text in answers[:20]:
+                embed.add_field(name=q_text[:256], value=a_text[:1024], inline=False)
+
+            embed.set_footer(text=f"ID кандидата: {member.id} • Отдел: {role_key}")
+
+            ping_text = f"<@&{head_role_id}>" if head_role_id else None
+            sent_msg = await review_channel.send(
+                content=ping_text,
+                embed=embed,
+                view=ApplicationReviewView(member.id, role_key),
+            )
+
+            try:
+                await sent_msg.create_thread(
+                    name=f"Заявка #{app_num} — {member.name}"[:100],
+                    auto_archive_duration=10080,
+                )
+            except discord.Forbidden:
+                pass
+
+            await dm.send(
+                embed=discord.Embed(
+                    title="✅ Анкета успешно отправлена!",
+                    description=(
+                        f"Ваша заявка **#{app_num}** на должность **{role_title}** передана "
+                        f"руководству отдела. Ожидайте ответа в личных сообщениях."
+                    ),
+                    color=discord.Color.green(),
+                )
+            )
+
+        except asyncio.TimeoutError:
+            await dm.send("⏰ Время на заполнение анкеты (30 минут) истекло. Вы можете запросить доступ заново.")
         finally:
             self.active_users.discard(member.id)
 
-    @commands.command(name="анкеты")
-    async def deploy_all_forms(self, ctx: commands.Context):
-        """Публикует панель выбора должности в #заявка и кнопки старта во все 4 канала анкет."""
-        if not is_boss(ctx.author):
-            return await ctx.send("❌ Недостаточно прав.", delete_after=5)
+    @app_commands.command(name="setup_applications", description="Опубликовать панели набора и кнопки подачи заявок")
+    @app_commands.default_permissions(administrator=True)
+    async def setup_applications(self, interaction: discord.Interaction):
+        if not interaction.guild or not isinstance(interaction.user, discord.Member):
+            return
 
-        # 1. Публикуем главную панель в #заявка (как в YAGPDB на скриншоте)
-        main_app_ch = ctx.guild.get_channel(config.CH_APPLICATIONS)
-        if isinstance(main_app_ch, discord.TextChannel):
+        if not is_boss(interaction.user):
+            return await interaction.response.send_message(
+                "❌ Недостаточно прав для использования этой команды.",
+                ephemeral=True,
+            )
+
+        main_ch = interaction.guild.get_channel(config.CH_APPLICATIONS)
+        if isinstance(main_ch, discord.TextChannel):
             main_embed = discord.Embed(
-                title="Набор в команду проекта",
+                title="🪪 Набор в команду проекта MineWand",
                 description=(
-                    "Выберите интересующую вас должность ниже.\n\n"
-                    "После нажатия вам откроется специальный канал для подачи анкеты на **30 минут**. "
-                    "Успейте заполнить заявку до закрытия доступа.\n\n"
-                    "🛡️ **Модератор** — поддержание порядка и помощь игрокам\n"
-                    "🏗️ **Билдер** — строительство локаций и оформление мира\n"
-                    "🧪 **Тестер** — поиск багов и проверка обновлений\n"
-                    "💻 **Разработчик** — написание кода, плагинов и систем"
+                    "Хочешь развивать сервер вместе с нами? Выбери интересующую должность ниже!\n\n"
+                    "🛡️ **Модератор** — слежка за порядком и помощь игрокам\n"
+                    "🏗️ **Билдер** — строительство локаций, спавнов и ивент-зон\n"
+                    "🧪 **Тестер** — поиск багов, дюпов и проверка обновлений\n"
+                    "⚙️ **Тех. Админ** — настройка сборок, плагинов, серверов и оптимизация\n\n"
+                    "*После нажатия откроется доступ в канал анкетирования на **30 минут**.*"
                 ),
                 color=discord.Color.blurple(),
             )
-            main_embed.set_footer(text="Повторный запрос доступа возможен через 24 часа после нажатия")
-            await main_app_ch.send(embed=main_embed, view=RequestAccessView())
+            main_embed.set_footer(text="MineWand Recruitment • Нажмите на кнопку нужного отдела")
+            await main_ch.send(embed=main_embed, view=RequestAccessView())
 
-        # 2. Публикуем кнопки старта анкеты в каждый из 4 приватных каналов
-        sent_channels = []
-        for role_key, (role_title, channel_id, _, _, _, _) in FORMS_CONFIG.items():
-            channel = ctx.guild.get_channel(channel_id)
-            if isinstance(channel, discord.TextChannel):
-                embed = discord.Embed(
+        sent_forms: set[int] = set()
+        for role_key, (role_title, form_ch_id, _, _, _, _) in FORMS_CONFIG.items():
+            if not form_ch_id or form_ch_id in sent_forms:
+                continue
+            form_ch = interaction.guild.get_channel(form_ch_id)
+            if isinstance(form_ch, discord.TextChannel):
+                sent_forms.add(form_ch_id)
+                f_embed = discord.Embed(
+                    title=f"📝 Анкетирование • {role_title}",
                     description=(
-                        f"**Нажми на кнопку чтобы подать заявку в команду сервера ({role_title})**\n"
-                        "*(От вас потребуется ответить на ряд вопросов в личных сообщениях с ботом)*"
+                        "Нажмите на зелёную кнопку **«Подать заявку»** ниже.\n"
+                        "Бот отправит вам вопросы в личные сообщения — убедитесь, что ЛС от участников сервера открыты."
                     ),
-                    color=discord.Color.dark_embed(),
+                    color=discord.Color.green(),
                 )
-                await channel.send(embed=embed, view=ApplyStartView(role_key))
-                sent_channels.append(channel.mention)
+                await form_ch.send(embed=f_embed, view=ApplyStartView(role_key))
 
-        await ctx.send(
-            f"✅ Главная панель отправлена в <#{config.CH_APPLICATIONS}>, а карточки анкет — в {', '.join(sent_channels)}.",
-            delete_after=10,
+        await interaction.response.send_message(
+            "✅ Панель выбора должностей и кнопки в каналах анкет опубликованы!",
+            ephemeral=True,
         )
-        try:
-            await ctx.message.delete()
-        except discord.Forbidden:
-            pass
+
+    @app_commands.command(name="reset_apply_cooldown", description="Сбросить кулдаун подачи заявки для участника")
+    @app_commands.default_permissions(administrator=True)
+    @app_commands.describe(member="Участник сервера", role_key="Код должности (moderator, builder, techadmin, tester)")
+    async def reset_apply_cooldown(self, interaction: discord.Interaction, member: discord.Member, role_key: str):
+        if not isinstance(interaction.user, discord.Member) or not is_boss(interaction.user):
+            return await interaction.response.send_message(
+                "❌ Недостаточно прав для использования этой команды.",
+                ephemeral=True,
+            )
+
+        role_key = role_key.lower().strip()
+        if role_key not in FORMS_CONFIG:
+            return await interaction.response.send_message(
+                f"❌ Неверный код должности. Доступные: `{', '.join(FORMS_CONFIG.keys())}`",
+                ephemeral=True,
+            )
+
+        async with aiosqlite.connect(DB_PATH) as db:
+            await db.execute(
+                "DELETE FROM apply_access WHERE user_id = ? AND role_key = ?",
+                (member.id, role_key),
+            )
+            await db.commit()
+
+        apply_role_id = FORMS_CONFIG[role_key][3]
+        apply_role = interaction.guild.get_role(apply_role_id) if interaction.guild else None
+        if apply_role and apply_role in member.roles:
+            try:
+                await member.remove_roles(apply_role, reason=f"Сброс кулдауна ({interaction.user})")
+            except discord.Forbidden:
+                pass
+
+        await interaction.response.send_message(
+            f"✅ Кулдаун заявки **{FORMS_CONFIG[role_key][0]}** для {member.mention} сброшен.",
+            ephemeral=True,
+        )
 
 
 async def setup(bot: commands.Bot):

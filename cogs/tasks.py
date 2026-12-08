@@ -8,7 +8,7 @@ from utils.checks import is_boss, is_staff
 # Настройки отделов:
 # key: (Название отдела, Префикс канала, Эмодзи, ID роли исполнителей, ID роли куратора)
 DEPARTMENTS = {
-    "dev": ("Разработчики", "код", "💻", config.ROLE_CODER, config.ROLE_CURATOR_CODER),
+    "tech": ("Тех. Администраторы", "тех", "⚙️", config.ROLE_TECH_ADMIN, config.ROLE_LEAD_TECH_ADMIN),
     "build": ("Строители", "билд", "🏗️", config.ROLE_BUILDER, config.ROLE_CURATOR_BUILDER),
     "mod": ("Модераторы", "мод", "🛡️", config.ROLE_MODERATOR, config.ROLE_CURATOR_MOD),
     "test": ("Тестеры", "тест", "🧪", config.ROLE_TESTER, config.ROLE_LEAD_TECH_ADMIN),
@@ -151,7 +151,7 @@ class TaskCreateModal(discord.ui.Modal):
         work_embed.set_footer(text="Используйте кнопки ниже для смены статуса задачи")
 
         await task_channel.send(
-            content=f"<@&{role_id}> | Куратор: <@&{curator_id}>",
+            content=f"<@&{role_id}> | Глава отдела: <@&{curator_id}>",
             embed=work_embed,
             view=TaskControlView(),
         )
@@ -188,7 +188,7 @@ class TaskDepartmentSelect(discord.ui.Select):
     async def callback(self, interaction: discord.Interaction):
         if not isinstance(interaction.user, discord.Member) or not is_boss(interaction.user):
             return await interaction.response.send_message(
-                "❌ Ставить задачи может только руководство и кураторы отделов.", ephemeral=True
+                "❌ Ставить задачи может только руководство и главы отделов.", ephemeral=True
             )
         await interaction.response.send_modal(TaskCreateModal(self.values[0]))
 
@@ -265,7 +265,6 @@ class TaskControlView(discord.ui.View):
             )
             await db.commit()
 
-        # Обновляем Embed в рабочем канале
         if interaction.message.embeds:
             embed = interaction.message.embeds[0]
             embed.color = discord.Color.blurple()
@@ -296,7 +295,7 @@ class TaskControlView(discord.ui.View):
             task_id, board_msg_id, dept_key, author_id, worker_id = row
             if interaction.user.id != worker_id and not is_boss(interaction.user):
                 return await interaction.response.send_message(
-                    "❌ Отправить на проверку может только назначенный исполнитель или куратор.", ephemeral=True
+                    "❌ Отправить на проверку может только назначенный исполнитель или глава отдела.", ephemeral=True
                 )
 
             final_worker = worker_id or interaction.user.id
@@ -329,7 +328,7 @@ class TaskControlView(discord.ui.View):
 
         if not is_boss(interaction.user):
             return await interaction.response.send_message(
-                "❌ Принять выполнение задачи и закрыть канал может только куратор или администрация.",
+                "❌ Принять выполнение задачи и закрыть канал может только глава отдела или администрация.",
                 ephemeral=True,
             )
 
@@ -383,7 +382,7 @@ class TaskControlView(discord.ui.View):
 
         if not is_boss(interaction.user):
             return await interaction.response.send_message(
-                "❌ Удалить задачу может только руководство или куратор.", ephemeral=True
+                "❌ Удалить задачу может только руководство или глава отдела.", ephemeral=True
             )
 
         async with aiosqlite.connect(DB_PATH) as db:
@@ -429,7 +428,7 @@ class TasksCog(commands.Cog):
             title="🖊️ Постановка задач команде MineWand",
             description=(
                 "Выберите нужный отдел в меню ниже, чтобы составить техническое задание:\n\n"
-                "💻 **Разработчики** — плагины, скрипты, механики и фиксы\n"
+                "⚙️ **Тех. Администраторы** — настройка сборок, плагинов, серверов и фиксы\n"
                 "🏗️ **Строители** — постройки, спавн, данжи и терраформинг\n"
                 "🛡️ **Модераторы** — проверка правил, ивенты и работа с комьюнити\n"
                 "🧪 **Тестеры** — тестирование обновлений и поиск багов\n\n"

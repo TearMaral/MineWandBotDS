@@ -39,7 +39,10 @@ class ModerationCog(commands.Cog):
     async def _send_mod_log(self, guild: discord.Guild, embed: discord.Embed):
         log_ch = guild.get_channel(config.CH_LOGS)
         if isinstance(log_ch, discord.TextChannel):
-            await log_ch.send(embed=embed)
+            try:
+                await log_ch.send(embed=embed)
+            except discord.Forbidden:
+                pass
 
     def _can_moderate(self, moderator: discord.Member, target: discord.Member) -> str | None:
         """Проверяет права и иерархию перед наказанием. Возвращает текст ошибки или None."""
@@ -97,7 +100,6 @@ class ModerationCog(commands.Cog):
             f"**Причина:** {reason}{extra_text}"
         )
 
-        # Уведомление нарушителю в ЛС
         try:
             dm_embed = discord.Embed(
                 title="⚠️ Вы получили предупреждение на сервере MineWand",
@@ -113,7 +115,6 @@ class ModerationCog(commands.Cog):
         except discord.Forbidden:
             pass
 
-        # Лог в #логи
         log_embed = discord.Embed(
             title=f"⚠️ Выдано предупреждение #{warn_id}",
             description=(
@@ -152,8 +153,9 @@ class ModerationCog(commands.Cog):
             color=discord.Color.orange(),
         )
         for warn_id, mod_id, reason, created_at in rows:
+            date_str = str(created_at)[:16] if created_at else "—"
             embed.add_field(
-                name=f"Варн #{warn_id} • {created_at[:16]}",
+                name=f"Варн #{warn_id} • {date_str}",
                 value=f"**Модератор:** <@{mod_id}>\n**Причина:** {reason}",
                 inline=False,
             )
@@ -191,6 +193,42 @@ class ModerationCog(commands.Cog):
                 f"**Пользователь:** <@{user_id}> (`{user_id}`)\n"
                 f"**Снял:** {interaction.user.mention}\n"
                 f"**Была причина:** {old_reason}"
+            ),
+            color=discord.Color.green(),
+            timestamp=discord.utils.utcnow(),
+        )
+        await self._send_mod_log(interaction.guild, log_embed)
+
+    # --- /CLEARWARNS ---
+
+    @app_commands.command(name="clearwarns", description="Очистить все предупреждения участника")
+    @app_commands.describe(member="Участник сервера")
+    async def clearwarns_cmd(self, interaction: discord.Interaction, member: discord.Member):
+        if not interaction.guild or not isinstance(interaction.user, discord.Member) or not is_boss(interaction.user):
+            return await interaction.response.send_message(
+                "❌ Полная очистка предупреждений доступна только руководству.", ephemeral=True
+            )
+
+        async with aiosqlite.connect(DB_PATH) as db:
+            cursor = await db.execute("DELETE FROM warns WHERE user_id = ?", (member.id,))
+            deleted_count = cursor.rowcount
+            await db.commit()
+
+        if deleted_count == 0:
+            return await interaction.response.send_message(
+                f"ℹ️ У участника {member.mention} и так нет предупреждений.", ephemeral=True
+            )
+
+        await interaction.response.send_message(
+            f"🧹 С участника {member.mention} сняты все предупреждения (**{deleted_count} шт.**)."
+        )
+
+        log_embed = discord.Embed(
+            title="🧹 Полная очистка предупреждений",
+            description=(
+                f"**Пользователь:** {member.mention} (`{member.id}`)\n"
+                f"**Очистил:** {interaction.user.mention}\n"
+                f"**Удалено варнов:** `{deleted_count}`"
             ),
             color=discord.Color.green(),
             timestamp=discord.utils.utcnow(),
@@ -254,12 +292,25 @@ class ModerationCog(commands.Cog):
         except discord.Forbidden:
             pass
 
+        log_embed = discord.Embed(
+            title="🔇 Выдан тайм-аут (мут)",
+            description=(
+                f"**Нарушитель:** {member.mention} (`{member}` / `{member.id}`)\n"
+                f"**Модератор:** {interaction.user.mention}\n"
+                f"**Длительность:** `{duration}` (до {discord.utils.format_dt(until_dt, style='f')})\n"
+                f"**Причина:** {reason}"
+            ),
+            color=discord.Color.orange(),
+            timestamp=discord.utils.utcnow(),
+        )
+        await self._send_mod_log(interaction.guild, log_embed)
+
     # --- /UNMUTE ---
 
     @app_commands.command(name="unmute", description="Снять тайм-аут (мут) с участника")
     @app_commands.describe(member="Участник сервера")
     async def unmute_cmd(self, interaction: discord.Interaction, member: discord.Member):
-        if not isinstance(interaction.user, discord.Member) or not is_staff(interaction.user):
+        if not interaction.guild or not isinstance(interaction.user, discord.Member) or not is_staff(interaction.user):
             return await interaction.response.send_message("❌ Доступно только модерации.", ephemeral=True)
 
         if not member.is_timed_out():
@@ -273,6 +324,178 @@ class ModerationCog(commands.Cog):
             return await interaction.response.send_message("❌ Недостаточно прав.", ephemeral=True)
 
         await interaction.response.send_message(f"🔊 С участника {member.mention} снят тайм-аут.")
+
+        log_embed = discord.Embed(
+            title="🔊 Снят тайм-аут (размут)",
+            description=(
+                f"**Пользователь:** {member.mention} (`{member.id}`)\n"
+                f"**Модератор:** {interaction.user.mention}"
+            ),
+            color=discord.Color.green(),
+            timestamp=discord.utils.utcnow(),
+        )
+        await self._send_mod_log(interaction.guild, log_embed)
+
+    # --- /KICK ---
+
+    @app_commands.command(name="kick", description="Выгнать (кикнуть) участника с сервера")
+    @app_commands.describe(member="Нарушитель", reason="Причина кика")
+    async def kick_cmd(
+        self,
+        interaction: discord.Interaction,
+        member: discord.Member,
+        reason: str = "Нарушение правил сервера",
+    ):
+        if not interaction.guild or not isinstance(interaction.user, discord.Member):
+            return
+
+        err = self._can_moderate(interaction.user, member)
+        if err:
+            return await interaction.response.send_message(err, ephemeral=True)
+
+        try:
+            await member.send(
+                embed=discord.Embed(
+                    title="👢 Вы были кикнуты с сервера MineWand",
+                    description=f"**Модератор:** {interaction.user.mention}\n**Причина:** {reason}",
+                    color=discord.Color.red(),
+                )
+            )
+        except discord.Forbidden:
+            pass
+
+        try:
+            await member.kick(reason=f"{interaction.user}: {reason}")
+        except discord.Forbidden:
+            return await interaction.response.send_message(
+                "❌ У бота недостаточно прав для кика этого участника.", ephemeral=True
+            )
+
+        await interaction.response.send_message(
+            f"👢 Участник **{member}** (`{member.id}`) выгнан с сервера.\n**Причина:** {reason}"
+        )
+
+        log_embed = discord.Embed(
+            title="👢 Участник кикнут",
+            description=(
+                f"**Нарушитель:** {member.mention} (`{member}` / `{member.id}`)\n"
+                f"**Модератор:** {interaction.user.mention}\n"
+                f"**Причина:** {reason}"
+            ),
+            color=discord.Color.red(),
+            timestamp=discord.utils.utcnow(),
+        )
+        await self._send_mod_log(interaction.guild, log_embed)
+
+    # --- /BAN ---
+
+    @app_commands.command(name="ban", description="Заблокировать пользователя на сервере")
+    @app_commands.describe(
+        user="Участник или пользователь (можно указать ID)",
+        reason="Причина блокировки",
+        delete_days="Удалить сообщения за последние N дней (0-7)",
+    )
+    async def ban_cmd(
+        self,
+        interaction: discord.Interaction,
+        user: discord.User,
+        reason: str = "Грубое нарушение правил сервера",
+        delete_days: app_commands.Range[int, 0, 7] = 0,
+    ):
+        if not interaction.guild or not isinstance(interaction.user, discord.Member):
+            return
+
+        if not is_staff(interaction.user):
+            return await interaction.response.send_message("❌ У вас нет прав модератора.", ephemeral=True)
+
+        member = interaction.guild.get_member(user.id)
+        if member:
+            err = self._can_moderate(interaction.user, member)
+            if err:
+                return await interaction.response.send_message(err, ephemeral=True)
+
+            try:
+                await member.send(
+                    embed=discord.Embed(
+                        title="🔨 Вы заблокированы на сервере MineWand",
+                        description=f"**Модератор:** {interaction.user.mention}\n**Причина:** {reason}",
+                        color=discord.Color.dark_red(),
+                    )
+                )
+            except discord.Forbidden:
+                pass
+
+        try:
+            await interaction.guild.ban(
+                user,
+                reason=f"{interaction.user}: {reason}",
+                delete_message_seconds=delete_days * 86400,
+            )
+        except discord.Forbidden:
+            return await interaction.response.send_message(
+                "❌ У бота недостаточно прав для бана этого пользователя.", ephemeral=True
+            )
+
+        await interaction.response.send_message(
+            f"🔨 Пользователь **{user}** (`{user.id}`) заблокирован.\n**Причина:** {reason}"
+        )
+
+        log_embed = discord.Embed(
+            title="🔨 Пользователь заблокирован (Бан)",
+            description=(
+                f"**Нарушитель:** {user.mention} (`{user}` / `{user.id}`)\n"
+                f"**Модератор:** {interaction.user.mention}\n"
+                f"**Удалено сообщений за:** `{delete_days} дн.`\n"
+                f"**Причина:** {reason}"
+            ),
+            color=discord.Color.dark_red(),
+            timestamp=discord.utils.utcnow(),
+        )
+        await self._send_mod_log(interaction.guild, log_embed)
+
+    # --- /UNBAN ---
+
+    @app_commands.command(name="unban", description="Разблокировать пользователя по его ID")
+    @app_commands.describe(user_id="Discord ID пользователя", reason="Причина разбана")
+    async def unban_cmd(
+        self,
+        interaction: discord.Interaction,
+        user_id: str,
+        reason: str = "Апелляция / решение руководства",
+    ):
+        if not interaction.guild or not isinstance(interaction.user, discord.Member) or not is_boss(interaction.user):
+            return await interaction.response.send_message(
+                "❌ Разбан доступен только руководству и главам отделов.", ephemeral=True
+            )
+
+        if not user_id.isdigit():
+            return await interaction.response.send_message("❌ Укажите корректный числовой Discord ID.", ephemeral=True)
+
+        target_user = discord.Object(id=int(user_id))
+        try:
+            await interaction.guild.unban(target_user, reason=f"{interaction.user}: {reason}")
+        except discord.NotFound:
+            return await interaction.response.send_message(
+                "❌ Пользователь с таким ID не найден в списке банов.", ephemeral=True
+            )
+        except discord.Forbidden:
+            return await interaction.response.send_message("❌ Недостаточно прав.", ephemeral=True)
+
+        await interaction.response.send_message(
+            f"🕊️ Пользователь `<@{user_id}>` (`{user_id}`) разблокирован.\n**Причина:** {reason}"
+        )
+
+        log_embed = discord.Embed(
+            title="🕊️ Пользователь разблокирован (Разбан)",
+            description=(
+                f"**Пользователь:** <@{user_id}> (`{user_id}`)\n"
+                f"**Модератор:** {interaction.user.mention}\n"
+                f"**Причина:** {reason}"
+            ),
+            color=discord.Color.green(),
+            timestamp=discord.utils.utcnow(),
+        )
+        await self._send_mod_log(interaction.guild, log_embed)
 
     # --- /CLEAR ---
 
@@ -301,6 +524,164 @@ class ModerationCog(commands.Cog):
             timestamp=discord.utils.utcnow(),
         )
         await self._send_mod_log(interaction.guild, log_embed)
+
+    # --- /SLOWMODE ---
+
+    @app_commands.command(name="slowmode", description="Установить медленный режим в текущем канале")
+    @app_commands.describe(seconds="Задержка в секундах (0 — выключить, максимум 21600)")
+    async def slowmode_cmd(
+        self,
+        interaction: discord.Interaction,
+        seconds: app_commands.Range[int, 0, 21600],
+    ):
+        if not interaction.guild or not isinstance(interaction.user, discord.Member) or not is_staff(interaction.user):
+            return await interaction.response.send_message("❌ Доступно только модерации.", ephemeral=True)
+
+        if not isinstance(interaction.channel, discord.TextChannel):
+            return
+
+        try:
+            await interaction.channel.edit(
+                slowmode_delay=seconds,
+                reason=f"Медленный режим изменён ({interaction.user})",
+            )
+        except discord.Forbidden:
+            return await interaction.response.send_message("❌ Недостаточно прав для настройки канала.", ephemeral=True)
+
+        if seconds == 0:
+            await interaction.response.send_message("⚡ Медленный режим в этом канале **отключён**.")
+        else:
+            await interaction.response.send_message(
+                f"⏱️ В канале установлен медленный режим: **1 сообщение в {seconds} сек.**"
+            )
+
+    # --- /LOCK и /UNLOCK ---
+
+    @app_commands.command(name="lock", description="Закрыть текущий канал для отправки сообщений участниками")
+    @app_commands.describe(reason="Причина блокировки канала")
+    async def lock_cmd(self, interaction: discord.Interaction, reason: str = "Временная блокировка чата модерацией"):
+        if not interaction.guild or not isinstance(interaction.user, discord.Member) or not is_staff(interaction.user):
+            return await interaction.response.send_message("❌ Доступно только модерации.", ephemeral=True)
+
+        if not isinstance(interaction.channel, discord.TextChannel):
+            return
+
+        target_roles = [interaction.guild.default_role]
+        verified_role = interaction.guild.get_role(getattr(config, "ROLE_VERIFIED", 0))
+        if verified_role:
+            target_roles.append(verified_role)
+
+        try:
+            for role in target_roles:
+                overwrite = interaction.channel.overwrites_for(role)
+                overwrite.send_messages = False
+                await interaction.channel.set_permissions(
+                    role,
+                    overwrite=overwrite,
+                    reason=f"Канал закрыт ({interaction.user}): {reason}",
+                )
+        except discord.Forbidden:
+            return await interaction.response.send_message("❌ Недостаточно прав для блокировки канала.", ephemeral=True)
+
+        await interaction.response.send_message(f"🔒 Канал закрыт для сообщений.\n**Причина:** {reason}")
+
+        log_embed = discord.Embed(
+            title="🔒 Канал закрыт",
+            description=(
+                f"**Канал:** {interaction.channel.mention}\n"
+                f"**Модератор:** {interaction.user.mention}\n"
+                f"**Причина:** {reason}"
+            ),
+            color=discord.Color.orange(),
+            timestamp=discord.utils.utcnow(),
+        )
+        await self._send_mod_log(interaction.guild, log_embed)
+
+    @app_commands.command(name="unlock", description="Открыть текущий канал для отправки сообщений")
+    async def unlock_cmd(self, interaction: discord.Interaction):
+        if not interaction.guild or not isinstance(interaction.user, discord.Member) or not is_staff(interaction.user):
+            return await interaction.response.send_message("❌ Доступно только модерации.", ephemeral=True)
+
+        if not isinstance(interaction.channel, discord.TextChannel):
+            return
+
+        target_roles = [interaction.guild.default_role]
+        verified_role = interaction.guild.get_role(getattr(config, "ROLE_VERIFIED", 0))
+        if verified_role:
+            target_roles.append(verified_role)
+
+        try:
+            for role in target_roles:
+                overwrite = interaction.channel.overwrites_for(role)
+                overwrite.send_messages = None
+                await interaction.channel.set_permissions(
+                    role,
+                    overwrite=overwrite,
+                    reason=f"Канал открыт ({interaction.user})",
+                )
+        except discord.Forbidden:
+            return await interaction.response.send_message("❌ Недостаточно прав для открытия канала.", ephemeral=True)
+
+        await interaction.response.send_message("🔓 Канал снова открыт для общения.")
+
+        log_embed = discord.Embed(
+            title="🔓 Канал открыт",
+            description=(
+                f"**Канал:** {interaction.channel.mention}\n"
+                f"**Модератор:** {interaction.user.mention}"
+            ),
+            color=discord.Color.green(),
+            timestamp=discord.utils.utcnow(),
+        )
+        await self._send_mod_log(interaction.guild, log_embed)
+
+    # --- /USERINFO ---
+
+    @app_commands.command(name="userinfo", description="Информация об участнике, его варнах и статусе")
+    @app_commands.describe(member="Участник сервера (по умолчанию — вы)")
+    async def userinfo_cmd(self, interaction: discord.Interaction, member: discord.Member | None = None):
+        if not isinstance(interaction.user, discord.Member) or not is_staff(interaction.user):
+            return await interaction.response.send_message("❌ Доступно только персоналу.", ephemeral=True)
+
+        target = member or interaction.user
+
+        async with aiosqlite.connect(DB_PATH) as db:
+            async with db.execute("SELECT COUNT(*) FROM warns WHERE user_id = ?", (target.id,)) as c:
+                row = await c.fetchone()
+                warns_count = row[0] if row else 0
+
+        roles = [r.mention for r in reversed(target.roles) if not r.is_default()]
+        roles_text = ", ".join(roles[:15]) if roles else "Нет ролей"
+        if len(roles) > 15:
+            roles_text += f" и ещё {len(roles) - 15}..."
+
+        mute_status = (
+            f"🔇 В муте до {discord.utils.format_dt(target.timed_out_until, style='R')}"
+            if target.is_timed_out() and target.timed_out_until
+            else "🔊 Не в муте"
+        )
+
+        embed = discord.Embed(
+            title=f"👤 Информация: {target}",
+            color=target.color if target.color != discord.Color.default() else discord.Color.blurple(),
+        )
+        embed.set_thumbnail(url=target.display_avatar.url)
+        embed.add_field(name="ID", value=f"`{target.id}`", inline=True)
+        embed.add_field(name="Активные варны", value=f"`{warns_count}/3`", inline=True)
+        embed.add_field(name="Статус чата", value=mute_status, inline=True)
+        embed.add_field(
+            name="Аккаунт создан",
+            value=discord.utils.format_dt(target.created_at, style="D"),
+            inline=True,
+        )
+        embed.add_field(
+            name="Зашёл на сервер",
+            value=discord.utils.format_dt(target.joined_at, style="R") if target.joined_at else "—",
+            inline=True,
+        )
+        embed.add_field(name=f"Роли ({len(roles)})", value=roles_text, inline=False)
+
+        await interaction.response.send_message(embed=embed, ephemeral=True)
 
 
 async def setup(bot: commands.Bot):

@@ -18,20 +18,21 @@ class LogsCog(commands.Cog):
         self,
         guild: discord.Guild,
         action: discord.AuditLogAction,
-        target_id: int,
+        target_id: int | None = None,
     ) -> tuple[discord.abc.User | None, str | None]:
-        """Пытается найти модератора и причину действия в журнале аудита за последние 5 секунд."""
+        """Пытается найти инициатора и причину действия в журнале аудита за последние 6 секунд."""
         try:
-            async for entry in guild.audit_logs(limit=5, action=action):
-                if entry.target and getattr(entry.target, "id", None) == target_id:
-                    diff = (discord.utils.utcnow() - entry.created_at).total_seconds()
-                    if diff < 6:
-                        return entry.user, entry.reason
+            async for entry in guild.audit_logs(limit=6, action=action):
+                diff = (discord.utils.utcnow() - entry.created_at).total_seconds()
+                if diff > 6:
+                    continue
+                if target_id is None or (entry.target and getattr(entry.target, "id", None) == target_id):
+                    return entry.user, entry.reason
         except discord.Forbidden:
             pass
         return None, None
 
-    # --- 1. УДАЛЕНИЕ И РЕДАКТИРОВАНИЕ СООБЩЕНИЙ ---
+    # --- 1. СООБЩЕНИЯ (УДАЛЕНИЕ, МАССОВАЯ ОЧИСТКА, РЕДАКТИРОВАНИЕ) ---
 
     @commands.Cog.listener()
     async def on_message_delete(self, message: discord.Message):
@@ -39,8 +40,9 @@ class LogsCog(commands.Cog):
             return
         if message.channel.id == config.CH_LOGS:
             return
-        # Игнорируем системные команды самого бота (они удаляются автоматически)
-        if message.content and message.content.startswith(("!верификация", "!войспанель", "!тикеты", "!анкеты", "!задачи")):
+        if message.content and message.content.startswith(
+            ("!верификация", "!войспанель", "!тикеты", "!анкеты", "!задачи", "!reload", "!sync", "!cogs")
+        ):
             return
 
         log_ch = self._get_log_channel(message.guild)
@@ -67,6 +69,34 @@ class LogsCog(commands.Cog):
             embed.add_field(name="Вложения", value=files_list[:1024], inline=False)
 
         embed.set_footer(text=f"ID сообщения: {message.id}")
+        await log_ch.send(embed=embed)
+
+    @commands.Cog.listener()
+    async def on_bulk_message_delete(self, messages: list[discord.Message]):
+        if not messages:
+            return
+        guild = messages[0].guild
+        channel = messages[0].channel
+        if not guild or channel.id == config.CH_LOGS:
+            return
+
+        log_ch = self._get_log_channel(guild)
+        if not log_ch:
+            return
+
+        await asyncio.sleep(0.5)
+        executor, _ = await self._find_audit_executor(guild, discord.AuditLogAction.message_bulk_delete, channel.id)
+
+        embed = discord.Embed(
+            title="🧹 Массовое удаление сообщений",
+            description=(
+                f"**Канал:** {channel.mention}\n"
+                f"**Количество:** `{len(messages)} шт.`\n"
+                f"**Инициатор:** {executor.mention if executor else 'Модерация / Бот'}"
+            ),
+            color=discord.Color.dark_orange(),
+            timestamp=discord.utils.utcnow(),
+        )
         await log_ch.send(embed=embed)
 
     @commands.Cog.listener()
@@ -161,7 +191,6 @@ class LogsCog(commands.Cog):
         if not log_ch:
             return
 
-        # А) Смена серверного никнейма
         if before.nick != after.nick:
             embed = discord.Embed(
                 title="🏷️ Изменён никнейм",
@@ -173,7 +202,6 @@ class LogsCog(commands.Cog):
             embed.add_field(name="Новый ник", value=after.nick or after.name, inline=True)
             await log_ch.send(embed=embed)
 
-        # Б) Выдача или снятие ролей
         if before.roles != after.roles:
             added = [r for r in after.roles if r not in before.roles]
             removed = [r for r in before.roles if r not in after.roles]
@@ -198,7 +226,6 @@ class LogsCog(commands.Cog):
                     embed.add_field(name="➖ Сняты", value=", ".join(r.mention for r in removed), inline=False)
                 await log_ch.send(embed=embed)
 
-        # В) Тайм-аут (Мут)
         if before.timed_out_until != after.timed_out_until:
             await asyncio.sleep(0.5)
             executor, reason = await self._find_audit_executor(
@@ -272,7 +299,120 @@ class LogsCog(commands.Cog):
         )
         await log_ch.send(embed=embed)
 
-    # --- 5. ГОЛОСОВЫЕ КАНАЛЫ ---
+    # --- 5. КАНАЛЫ И РОЛИ СЕРВЕРА ---
+
+    @commands.Cog.listener()
+    async def on_guild_channel_create(self, channel: discord.abc.GuildChannel):
+        # Игнорируем автосоздаваемые приватные голосовые комнаты
+        if isinstance(channel, discord.VoiceChannel) and channel.category_id == config.CAT_VOICE:
+            return
+
+        log_ch = self._get_log_channel(channel.guild)
+        if not log_ch:
+            return
+
+        await asyncio.sleep(0.5)
+        executor, _ = await self._find_audit_executor(channel.guild, discord.AuditLogAction.channel_create, channel.id)
+
+        embed = discord.Embed(
+            title="📁 Создан канал",
+            description=(
+                f"**Канал:** {channel.mention} (`#{channel.name}` / `{channel.id}`)\n"
+                f"**Создал:** {executor.mention if executor else 'Система / Бот'}"
+            ),
+            color=discord.Color.green(),
+            timestamp=discord.utils.utcnow(),
+        )
+        await log_ch.send(embed=embed)
+
+    @commands.Cog.listener()
+    async def on_guild_channel_delete(self, channel: discord.abc.GuildChannel):
+        if isinstance(channel, discord.VoiceChannel) and channel.category_id == config.CAT_VOICE:
+            return
+
+        log_ch = self._get_log_channel(channel.guild)
+        if not log_ch:
+            return
+
+        await asyncio.sleep(0.5)
+        executor, _ = await self._find_audit_executor(channel.guild, discord.AuditLogAction.channel_delete, channel.id)
+
+        embed = discord.Embed(
+            title="🗑️ Удалён канал",
+            description=(
+                f"**Название:** `#{channel.name}` (`{channel.id}`)\n"
+                f"**Удалил:** {executor.mention if executor else 'Система / Бот'}"
+            ),
+            color=discord.Color.red(),
+            timestamp=discord.utils.utcnow(),
+        )
+        await log_ch.send(embed=embed)
+
+    @commands.Cog.listener()
+    async def on_guild_role_create(self, role: discord.Role):
+        log_ch = self._get_log_channel(role.guild)
+        if not log_ch:
+            return
+
+        await asyncio.sleep(0.5)
+        executor, _ = await self._find_audit_executor(role.guild, discord.AuditLogAction.role_create, role.id)
+
+        embed = discord.Embed(
+            title="🛡️ Создана роль",
+            description=(
+                f"**Роль:** {role.mention} (`{role.name}` / `{role.id}`)\n"
+                f"**Создал:** {executor.mention if executor else 'Неизвестно'}"
+            ),
+            color=discord.Color.green(),
+            timestamp=discord.utils.utcnow(),
+        )
+        await log_ch.send(embed=embed)
+
+    @commands.Cog.listener()
+    async def on_guild_role_delete(self, role: discord.Role):
+        log_ch = self._get_log_channel(role.guild)
+        if not log_ch:
+            return
+
+        await asyncio.sleep(0.5)
+        executor, _ = await self._find_audit_executor(role.guild, discord.AuditLogAction.role_delete, role.id)
+
+        embed = discord.Embed(
+            title="🗑️ Удалена роль",
+            description=(
+                f"**Название:** `{role.name}` (`{role.id}`)\n"
+                f"**Удалил:** {executor.mention if executor else 'Неизвестно'}"
+            ),
+            color=discord.Color.red(),
+            timestamp=discord.utils.utcnow(),
+        )
+        await log_ch.send(embed=embed)
+
+    # --- 6. ПРИГЛАШЕНИЯ (ИНВАЙТЫ) ---
+
+    @commands.Cog.listener()
+    async def on_invite_create(self, invite: discord.Invite):
+        if not isinstance(invite.guild, discord.Guild):
+            return
+        log_ch = self._get_log_channel(invite.guild)
+        if not log_ch:
+            return
+
+        max_uses = f"`{invite.max_uses}`" if invite.max_uses else "Бесконечно"
+        embed = discord.Embed(
+            title="🔗 Создано приглашение",
+            description=(
+                f"**Код:** `discord.gg/{invite.code}`\n"
+                f"**Создал:** {invite.inviter.mention if invite.inviter else 'Неизвестно'}\n"
+                f"**Канал:** {invite.channel.mention if invite.channel else '—'}\n"
+                f"**Макс. использований:** {max_uses}"
+            ),
+            color=discord.Color.blurple(),
+            timestamp=discord.utils.utcnow(),
+        )
+        await log_ch.send(embed=embed)
+
+    # --- 7. ГОЛОСОВЫЕ КАНАЛЫ ---
 
     @commands.Cog.listener()
     async def on_voice_state_update(

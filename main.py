@@ -29,7 +29,7 @@ class MineWandBot(commands.Bot):
         await self.tree.sync()
 
     async def on_ready(self):
-        activity = discord.Game(name="MineWand | Управление сервером")
+        activity = discord.Game(name="MineWand |")
         await self.change_presence(status=discord.Status.online, activity=activity)
         print(f"✅ Ядро запущено: {self.user} (ID: {self.user.id})")
 

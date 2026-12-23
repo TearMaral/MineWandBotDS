@@ -237,3 +237,6 @@ __pycache__/
 # Настройки редакторов
 .vscode/
 .idea/
+
+backups/
+cogs/backup_test.py

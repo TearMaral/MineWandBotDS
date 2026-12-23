@@ -14,6 +14,9 @@ DEPARTMENTS = {
     "test": ("Тестеры", "тест", "🧪", config.ROLE_TESTER, config.ROLE_LEAD_TECH_ADMIN),
 }
 
+def _ch_id(guild: discord.Guild, key: str) -> int:
+    return config.get_channel_id(key, guild.id)
+
 
 def format_status_text(status: str, worker_id: int) -> str:
     worker_mention = f"<@{worker_id}>" if worker_id else "Не назначен"
@@ -72,7 +75,7 @@ class TaskCreateModal(discord.ui.Modal):
         dept_name, prefix, emoji, role_id, curator_id = DEPARTMENTS[self.dept_key]
 
         # 1. Создаём приватный канал задачи в категории Персонал
-        category = guild.get_channel(config.CAT_TASKS)
+        category = guild.get_channel(_ch_id(guild, "CAT_TASKS"))
         overwrites = {
             guild.default_role: discord.PermissionOverwrite(view_channel=False),
             member: discord.PermissionOverwrite(
@@ -118,6 +121,8 @@ class TaskCreateModal(discord.ui.Modal):
             timestamp=discord.utils.utcnow(),
         )
         board_embed.add_field(name="Текущий статус", value=format_status_text("open", 0), inline=False)
+        board_id = _ch_id(guild, "CH_TASK_BOARD")
+        board_channel = guild.get_channel(board_id)
 
         board_msg_id = 0
         board_channel = guild.get_channel(config.CH_TASK_BOARD)
@@ -159,7 +164,7 @@ class TaskCreateModal(discord.ui.Modal):
         await interaction.followup.send(
             f"✅ Задача **#{task_id:04d}** создана!\n"
             f"Рабочий канал: {task_channel.mention}\n"
-            f"Карточка добавлена в <#{config.CH_TASK_BOARD}>.",
+            f"Карточка добавлена в <#{board_id}>." if board_id else "⚠️ Канал доски задач (`CH_TASK_BOARD`) не найден.",
             ephemeral=True,
         )
 
@@ -216,7 +221,7 @@ class TaskControlView(discord.ui.View):
     ):
         if not board_msg_id:
             return
-        board_ch = guild.get_channel(config.CH_TASK_BOARD)
+        board_ch = guild.get_channel(_ch_id(guild, "CH_TASK_BOARD"))
         if not isinstance(board_ch, discord.TextChannel):
             return
         try:
@@ -353,7 +358,7 @@ class TaskControlView(discord.ui.View):
         )
 
         # Публикуем отчёт о выполненной задаче в #отчетность
-        report_ch = guild.get_channel(config.CH_REPORTS)
+        report_ch = guild.get_channel(_ch_id(guild, "CH_REPORTS"))
         if isinstance(report_ch, discord.TextChannel):
             dept_name, _, emoji, _, _ = DEPARTMENTS.get(dept_key, ("Отдел", "", "📌", 0, 0))
             worker_text = f"<@{worker_id}>" if worker_id else "Не указан"
@@ -398,7 +403,7 @@ class TaskControlView(discord.ui.View):
                 await db.commit()
 
                 if board_msg_id:
-                    board_ch = guild.get_channel(config.CH_TASK_BOARD)
+                    board_ch = guild.get_channel(_ch_id(guild, "CH_TASK_BOARD"))
                     if isinstance(board_ch, discord.TextChannel):
                         try:
                             msg = await board_ch.fetch_message(board_msg_id)
@@ -424,6 +429,12 @@ class TasksCog(commands.Cog):
         if not is_boss(ctx.author):
             return await ctx.send("❌ Недостаточно прав.", delete_after=5)
 
+        cat_id = _ch_id(ctx.guild, "CAT_TASKS")
+        board_id = _ch_id(ctx.guild, "CH_TASK_BOARD")
+        cat_obj = ctx.guild.get_channel(cat_id)
+        cat_label = f"«{cat_obj.name}»" if cat_obj else "«Состав проекта»"
+        board_mention = f"<#{board_id}>" if board_id else "`CH_TASK_BOARD (не найден)`"
+
         embed = discord.Embed(
             title="🖊️ Постановка задач команде MineWand",
             description=(
@@ -432,7 +443,7 @@ class TasksCog(commands.Cog):
                 "🏗️ **Строители** — постройки, спавн, данжи и терраформинг\n"
                 "🛡️ **Модераторы** — проверка правил, ивенты и работа с комьюнити\n"
                 "🧪 **Тестеры** — тестирование обновлений и поиск багов\n\n"
-                f"После создания бот откроет приватный канал в категории «Персонал» и разместит карточку в <#{config.CH_TASK_BOARD}>."
+                f"После создания бот откроет приватный канал в категории {cat_label} и разместит карточку в {board_mention}."
             ),
             color=discord.Color.gold(),
         )

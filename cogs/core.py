@@ -5,6 +5,7 @@ import importlib
 import discord
 from discord.ext import commands
 import config
+from utils import checks
 from utils.checks import is_boss
 
 
@@ -101,11 +102,11 @@ class CoreCog(commands.Cog):
         if not isinstance(ctx.author, discord.Member) or not is_boss(ctx.author):
             return await ctx.send("❌ Недостаточно прав для управления модулями.", delete_after=5)
 
-        # Обновляем config.py в памяти перед перезагрузкой когов
         try:
             importlib.reload(config)
+            importlib.reload(checks)
         except Exception as cfg_err:
-            return await ctx.send(f"❌ Ошибка синтаксиса в `config.py`:\n```py\n{cfg_err}\n```")
+            return await ctx.send(f"❌ Ошибка синтаксиса в конфигурации:\n```py\n{cfg_err}\n```")
 
         if module.lower() == "all":
             loaded, reloaded, errors = [], [], []
@@ -124,10 +125,11 @@ class CoreCog(commands.Cog):
                         errors.append(f"• `{mod_name}`: `{e}`")
 
             if ctx.guild:
-                self.bot.tree.copy_global_to(guild=ctx.guild)
+                self.bot.tree.clear_commands(guild=ctx.guild)
                 await self.bot.tree.sync(guild=ctx.guild)
+            await self.bot.tree.sync()
 
-            desc_parts = ["✅ **Конфигурация `config.py` и модули успешно обновлены!**\n"]
+            desc_parts = ["✅ **Конфигурация `config.py`, `checks.py` и модули успешно обновлены!**\n"]
             if loaded:
                 desc_parts.append(f"📦 **Загружены новые ({len(loaded)}):** {', '.join(loaded)}")
             if reloaded:
@@ -160,9 +162,7 @@ class CoreCog(commands.Cog):
                 await self.bot.load_extension(ext)
                 action = "загружен"
 
-            if ctx.guild:
-                self.bot.tree.copy_global_to(guild=ctx.guild)
-                await self.bot.tree.sync(guild=ctx.guild)
+            await self.bot.tree.sync()
 
             embed = discord.Embed(
                 title="✅ Операция выполнена успешно",
@@ -215,30 +215,25 @@ class CoreCog(commands.Cog):
     # --- !SYNC ---
 
     @commands.command(name="sync", aliases=["синк"])
-    async def sync_tree(self, ctx: commands.Context, scope: str = "guild"):
-        """Синхронизирует слэш-команды (!sync — мгновенно для сервера, !sync global — глобально)."""
+    async def sync_tree(self, ctx: commands.Context):
+        """Синхронизирует слэш-команды без дублирования."""
         if not isinstance(ctx.author, discord.Member) or not is_boss(ctx.author):
             return await ctx.send("❌ Недостаточно прав для синхронизации команд.", delete_after=5)
 
-        status_msg = await ctx.send("⏳ Синхронизирую дерево слэш-команд...")
+        status_msg = await ctx.send("⏳ Очищаю дубликаты и синхронизирую слэш-команды...")
         try:
-            if scope.lower() == "global":
-                synced = await self.bot.tree.sync()
-                mode_text = "глобально (для всех серверов)"
-            elif ctx.guild:
-                self.bot.tree.copy_global_to(guild=ctx.guild)
-                synced = await self.bot.tree.sync(guild=ctx.guild)
-                mode_text = f"для сервера **{ctx.guild.name}** (мгновенно)"
-            else:
-                synced = await self.bot.tree.sync()
-                mode_text = "глобально"
+            if ctx.guild:
+                self.bot.tree.clear_commands(guild=ctx.guild)
+                await self.bot.tree.sync(guild=ctx.guild)
+
+            synced = await self.bot.tree.sync()
 
             embed = discord.Embed(
                 title="✅ Синхронизация завершена успешно",
                 description=(
-                    f"Обновлено слэш-команд: **{len(synced)}**\n"
-                    f"Режим: {mode_text}\n\n"
-                    f"*Если команды не обновились в интерфейсе, нажмите `Ctrl + R` в Discord.*"
+                    f"Актуальных слэш-команд: **{len(synced)}**\n"
+                    f"Дубликаты на сервере очищены.\n\n"
+                    f"*Нажмите `Ctrl + R` в Discord, чтобы обновить список команд.*"
                 ),
                 color=discord.Color.green(),
             )
@@ -304,21 +299,24 @@ class CoreCog(commands.Cog):
             description=(
                 "`!ping` — проверить задержку и аптайм бота\n"
                 "`!cogs` — список всех модулей и их статус\n"
-                "`!reload [модуль|all]` — перезагрузить модуль (и `config.py`)\n"
+                "`!reload [модуль|all]` — перезагрузить модуль (и `config.py` / `checks.py`)\n"
                 "`!unload <модуль>` — отключить указанный модуль\n"
-                "`!sync [guild|global]` — синхронизировать слэш-команды\n"
+                "`!sync` — очистить дубликаты и синхронизировать слэш-команды\n"
                 "`!restart` — полный перезапуск процесса бота\n"
                 "`!stop` — выключить бота\n\n"
-                "**Панели:**\n"
-                "`/setup_applications` — панель набора в команду\n"
+                "**Настройка сервера и панелей:**\n"
+                "`!setup_roles` — развернуть лестницу ролей с цветами\n"
+                "`!sync_perms [категория]` — настроить права доступа в каналах\n"
+                "`!dump_ids` — выгрузить ID ролей и каналов текущего сервера\n"
+                "`/setup_applications` — отправить панели набора и кнопки анкет\n"
+                "`/toggle_application` — включить/выключить набор на должность\n"
                 "`!задачи` — панель постановки задач\n"
-                "`!тикеты` — панель создания обращений"
+                "`!тикеты` — панель создания обращений\n"
+                "`!войспанель` — панель управления голосовыми каналами"
             ),
             color=discord.Color.blurple(),
         )
         await ctx.send(embed=embed)
-
-    # --- ГЛОБАЛЬНЫЙ ОБРАБОТЧИК ОШИБОК !-КОМАНД ---
 
     @commands.Cog.listener()
     async def on_command_error(self, ctx: commands.Context, error: commands.CommandError):

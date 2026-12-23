@@ -4,6 +4,7 @@ from discord.ext import commands
 import config
 from database import DB_PATH
 from utils.checks import is_boss
+from cogs.permissions import resolve_role
 
 
 # --- МОДАЛЬНЫЕ ОКНА ---
@@ -174,7 +175,13 @@ class VoiceMuteSelectView(discord.ui.View):
         new_speak = False if current_overwrite.speak is not False else True
         await self.channel.set_permissions(target, speak=new_speak)
 
-        # Переподключение не требуем, но если игрок в канале и имеет права — информируем
+        # Мгновенно применяем или снимаем серверный мут микрофона, если игрок сидит в этой комнате
+        if target.voice and target.voice.channel == self.channel:
+            try:
+                await target.edit(mute=not new_speak, reason="Управление микрофоном владельцем комнаты")
+            except discord.Forbidden:
+                pass
+
         if new_speak:
             await interaction.response.send_message(
                 f"🔊 Игроку {target.mention} снова разрешено говорить в этой комнате.",
@@ -182,7 +189,7 @@ class VoiceMuteSelectView(discord.ui.View):
             )
         else:
             await interaction.response.send_message(
-                f"🔇 Игроку {target.mention} запрещено говорить в этой комнате (перезаход в канал применит запрет).",
+                f"🔇 Игроку {target.mention} отключён микрофон в этой комнате.",
                 ephemeral=True,
             )
 
@@ -275,7 +282,7 @@ class VoiceControlView(discord.ui.View):
         channel = await self._get_owned_channel(interaction)
         if channel and interaction.guild:
             await channel.set_permissions(interaction.guild.default_role, connect=False)
-            verified_role = interaction.guild.get_role(getattr(config, "ROLE_VERIFIED", 0))
+            verified_role = resolve_role(interaction.guild, "ROLE_VERIFIED")
             if verified_role:
                 await channel.set_permissions(verified_role, connect=False)
             await interaction.response.send_message("🔒 Комната закрыта для входа других участников.", ephemeral=True)
@@ -285,7 +292,7 @@ class VoiceControlView(discord.ui.View):
         channel = await self._get_owned_channel(interaction)
         if channel and interaction.guild:
             await channel.set_permissions(interaction.guild.default_role, connect=True, view_channel=True)
-            verified_role = interaction.guild.get_role(getattr(config, "ROLE_VERIFIED", 0))
+            verified_role = resolve_role(interaction.guild, "ROLE_VERIFIED")
             if verified_role:
                 await channel.set_permissions(verified_role, connect=True, view_channel=True)
             await interaction.response.send_message("🔓 Комната снова открыта и видна всем.", ephemeral=True)
@@ -300,7 +307,7 @@ class VoiceControlView(discord.ui.View):
         new_view = False if current_view is not False else True
 
         await channel.set_permissions(interaction.guild.default_role, view_channel=new_view)
-        verified_role = interaction.guild.get_role(getattr(config, "ROLE_VERIFIED", 0))
+        verified_role = resolve_role(interaction.guild, "ROLE_VERIFIED")
         if verified_role:
             await channel.set_permissions(verified_role, view_channel=new_view)
 
@@ -394,21 +401,25 @@ class VoiceCog(commands.Cog):
 
     @commands.Cog.listener()
     async def on_ready(self):
-        """Очищает пустые временные каналы, которые могли остаться после рестарта бота."""
+        """Очищает пустые временные каналы и актуализирует владельцев после перезапуска бота."""
         async with aiosqlite.connect(DB_PATH) as db:
-            async with db.execute("SELECT channel_id FROM temp_voices") as cursor:
+            async with db.execute("SELECT channel_id, owner_id FROM temp_voices") as cursor:
                 rows = await cursor.fetchall()
 
-        for (channel_id,) in rows:
+        for channel_id, owner_id in rows:
             channel = self.bot.get_channel(channel_id)
             if channel is None:
                 await self.remove_channel_record(channel_id)
-            elif isinstance(channel, discord.VoiceChannel) and len(channel.members) == 0:
-                await self.remove_channel_record(channel_id)
-                try:
-                    await channel.delete(reason="Очистка пустого временного канала после перезапуска")
-                except discord.NotFound:
-                    pass
+            elif isinstance(channel, discord.VoiceChannel):
+                humans = [m for m in channel.members if not m.bot]
+                if len(humans) == 0:
+                    await self.remove_channel_record(channel_id)
+                    try:
+                        await channel.delete(reason="Очистка пустого временного канала после перезапуска")
+                    except (discord.NotFound, discord.Forbidden):
+                        pass
+                elif all(m.id != owner_id for m in humans):
+                    await self.set_owner(channel_id, humans[0].id)
 
     @commands.Cog.listener()
     async def on_voice_state_update(
@@ -438,20 +449,26 @@ class VoiceCog(commands.Cog):
             await self.set_owner(new_channel.id, member.id)
             await member.move_to(new_channel)
 
-        # 2. Обработка выхода из временного канала
+        # 2. Если игрок перешёл в другой канал, снимаем мут комнаты, если он был выдан
         if before.channel and before.channel != after.channel:
+            if member.voice and member.voice.mute:
+                before_owner = await self.get_owner(before.channel.id)
+                if before_owner is not None:
+                    try:
+                        await member.edit(mute=False, reason="Выход из приватной комнаты с мутом")
+                    except discord.Forbidden:
+                        pass
+
             owner_id = await self.get_owner(before.channel.id)
             if owner_id is not None:
                 human_members = [m for m in before.channel.members if not m.bot]
                 if len(human_members) == 0:
-                    # Комната опустела — удаляем её и запись в БД
                     await self.remove_channel_record(before.channel.id)
                     try:
                         await before.channel.delete(reason="Временный голосовой канал опустел")
                     except (discord.NotFound, discord.Forbidden):
                         pass
                 elif owner_id == member.id:
-                    # Создатель вышел, но в комнате остались люди — передаём права первому участнику
                     new_owner = human_members[0]
                     await self.set_owner(before.channel.id, new_owner.id)
                     try:
@@ -488,7 +505,7 @@ class VoiceCog(commands.Cog):
                 "**Управление участниками:**\n"
                 "✅ **Пустить игрока** — дать доступ конкретному игроку (даже в закрытую/скрытую комнату)\n"
                 "🚫 **Забрать доступ** — заблокировать вход и видимость комнаты для игрока\n"
-                "🔇 **Мут в комнате** — запретить или разрешить игроку говорить\n"
+                "🔇 **Мут в комнате** — отключить или включить микрофон игроку в комнате\n"
                 "👑 **Передать** — передать права владельца другому участнику\n"
                 "👢 **Выгнать** — кикнуть игрока из комнаты"
             ),

@@ -7,16 +7,19 @@ from discord.ext import commands, tasks
 import config
 from database import DB_PATH, next_counter
 from utils.checks import is_boss
+from cogs.permissions import resolve_role
 
-# Настройки анкет:
-# key: (Название, ID канала анкеты, ID выдаваемой роли, ID временной роли доступа, ID главы отдела, список вопросов)
+# Формат:
+# key: (Название, Эмодзи, ID канала анкеты, ключ выдаваемой роли, ключ плашки-группы, ключ временной роли, ключ главы отдела, вопросы)
 FORMS_CONFIG = {
     "moderator": (
         "Модератор",
+        "🛡️",
         config.CH_FORM_MOD,
-        config.ROLE_MODERATOR,
-        config.ROLE_APPLY_MOD,
-        config.ROLE_CURATOR_MOD,  # Принимает только Гл. Модер (+ Владелец / Админ)
+        "ROLE_MODERATOR",
+        "ROLE_STAFF_GROUP",
+        "ROLE_APPLY_MOD",
+        "ROLE_CURATOR",
         [
             "Ваше настоящее имя и игровой ник?",
             "Ваш возраст?",
@@ -29,10 +32,12 @@ FORMS_CONFIG = {
     ),
     "builder": (
         "Билдер",
+        "🏗️",
         config.CH_FORM_BUILDER,
-        config.ROLE_BUILDER,
-        config.ROLE_APPLY_BUILDER,
-        config.ROLE_CURATOR_BUILDER,  # Принимает только Гл. Билдер (+ Владелец / Админ)
+        "ROLE_BUILDER",
+        "ROLE_STAFF_GROUP",
+        "ROLE_APPLY_BUILDER",
+        "ROLE_CURATOR",
         [
             "Ваше настоящее имя?",
             "Ваш возраст?",
@@ -44,27 +49,14 @@ FORMS_CONFIG = {
             "Отправьте нам скриншоты ваших лучших построек (можно прикрепить картинку или ссылку).",
         ],
     ),
-    "techadmin": (
-        "Тех. Админ",
-        config.CH_FORM_TECH_ADMIN,
-        config.ROLE_TECH_ADMIN,
-        config.ROLE_APPLY_TECH_ADMIN,
-        config.ROLE_LEAD_TECH_ADMIN,  # Принимает только Гл. Тех. Админ (+ Владелец / Админ)
-        [
-            "Ваше настоящее имя и игровой ник?",
-            "Ваш возраст?",
-            "Какой у вас опыт настройки сборок Minecraft (Paper/Velocity/BungeeCord), плагинов и Linux VDS?",
-            "Приходилось ли вам оптимизировать TPS, настраивать базы данных (MySQL/Redis) и защиту от крашей?",
-            "Примеры проектов, где вы работали техническим администратором:",
-            "Сколько времени в неделю готовы уделять проекту?",
-        ],
-    ),
     "tester": (
         "Тестер",
+        "🧪",
         config.CH_FORM_TESTER,
-        config.ROLE_TESTER,
-        config.ROLE_APPLY_TESTER,
-        config.ROLE_LEAD_TECH_ADMIN,  # Принимает Гл. Тех. Админ (+ Владелец / Админ)
+        "ROLE_TESTER",
+        "ROLE_STAFF_GROUP",
+        "ROLE_APPLY_TESTER",
+        "ROLE_LEAD_TECH_ADMIN",
         [
             "Ваше настоящее имя и игровой ник?",
             "Ваш возраст?",
@@ -74,35 +66,67 @@ FORMS_CONFIG = {
             "Сколько времени в неделю вы готовы уделять тестам?",
         ],
     ),
+    "coder": (
+        "Разработчик",
+        "💻",
+        config.CH_FORM_CODER,
+        "ROLE_TECH_ADMIN",
+        "ROLE_ADMIN_GROUP",
+        "ROLE_APPLY_CODER",
+        "ROLE_LEAD_TECH_ADMIN",
+        [
+            "Ваше настоящее имя и игровой ник?",
+            "Ваш возраст?",
+            "С какими языками программирования и API вы работаете (Java, Paper/Spigot, Python и т.д.)?",
+            "Сколько лет/месяцев вы занимаетесь разработкой?",
+            "Прикрепите ссылку на ваш GitHub / портфолио или примеры работ.",
+            "Сколько времени в неделю вы готовы уделять разработке для MineWand?",
+        ],
+    ),
+    "techadmin": (
+        "Тех. Админ",
+        "⚙️",
+        config.CH_FORM_TECH_ADMIN,
+        "ROLE_TECH_ADMIN",
+        "ROLE_ADMIN_GROUP",
+        "ROLE_APPLY_TECH_ADMIN",
+        "ROLE_LEAD_TECH_ADMIN",
+        [
+            "Ваше настоящее имя и игровой ник?",
+            "Ваш возраст?",
+            "Какой у вас опыт настройки сборок Minecraft (Paper/Velocity/BungeeCord), плагинов и Linux VDS?",
+            "Приходилось ли вам оптимизировать TPS, настраивать базы данных (MySQL/Redis) и защиту от крашей?",
+            "Примеры проектов, где вы работали техническим администратором:",
+            "Сколько времени в неделю готовы уделять проекту?",
+        ],
+    ),
 }
 
 
 def can_review_role(member: discord.Member, role_key: str) -> bool:
-    """Строгая проверка прав: Владелец / Администратор либо строго профильный глава отдела."""
+    """Проверяет право на одобрение/отклонение заявки в выбранный отдел."""
     if role_key not in FORMS_CONFIG:
         return False
 
     if member.id == member.guild.owner_id or member.guild_permissions.administrator:
         return True
 
-    member_role_ids = {r.id for r in member.roles}
-    top_admins = {
-        getattr(config, "ROLE_OWNER", 0),
-        getattr(config, "ROLE_ADMIN_DS", 0),
-    }
-    if member_role_ids.intersection(top_admins):
-        return True
+    top_keys = ("ROLE_OWNER", "ROLE_PROJECT_LEAD_ADMIN", "ROLE_DISCORD_LEAD_ADMIN", "ROLE_ADMIN_DS")
+    for k in top_keys:
+        r = resolve_role(member.guild, k)
+        if r and r in member.roles:
+            return True
 
-    required_head_role_id = FORMS_CONFIG[role_key][4]
-    return required_head_role_id in member_role_ids
+    head_key = FORMS_CONFIG[role_key][6]
+    head_role = resolve_role(member.guild, head_key)
+    return bool(head_role and head_role in member.roles)
 
 
-def get_reviewer_error_text(role_key: str) -> str:
-    role_title, _, _, _, head_role_id, _ = FORMS_CONFIG[role_key]
-    return (
-        f"❌ Рассматривать заявку на должность **{role_title}** может только "
-        f"<@&{head_role_id}>, <@&{config.ROLE_ADMIN_DS}> или <@&{config.ROLE_OWNER}>."
-    )
+def get_reviewer_error_text(guild: discord.Guild, role_key: str) -> str:
+    role_title, _, _, _, _, _, head_key, _ = FORMS_CONFIG[role_key]
+    head_role = resolve_role(guild, head_key)
+    head_mention = head_role.mention if head_role else f"`{head_key}`"
+    return f"❌ Рассматривать заявку на должность **{role_title}** может только {head_mention} или высшее руководство."
 
 
 async def send_app_log(guild: discord.Guild, embed: discord.Embed):
@@ -120,8 +144,25 @@ async def send_app_log(guild: discord.Guild, embed: discord.Embed):
 # --- ПАНЕЛЬ ВЫБОРА ДОЛЖНОСТИ В КАНАЛЕ #ЗАЯВКА ---
 
 class RequestAccessView(discord.ui.View):
-    def __init__(self):
+    def __init__(self, enabled_map: dict[str, bool] | None = None):
         super().__init__(timeout=None)
+        if enabled_map:
+            self.apply_enabled_states(enabled_map)
+
+    def apply_enabled_states(self, enabled_map: dict[str, bool]):
+        btn_mapping = {
+            "moderator": self.btn_mod,
+            "builder": self.btn_builder,
+            "tester": self.btn_tester,
+            "coder": self.btn_coder,
+            "techadmin": self.btn_techadmin,
+        }
+        for key, btn in btn_mapping.items():
+            title = FORMS_CONFIG[key][0]
+            is_open = enabled_map.get(key, True)
+            btn.disabled = not is_open
+            btn.label = title if is_open else f"{title} (Закрыто)"
+            btn.style = discord.ButtonStyle.primary if is_open else discord.ButtonStyle.secondary
 
     async def _grant_access(self, interaction: discord.Interaction, role_key: str):
         guild = interaction.guild
@@ -129,9 +170,17 @@ class RequestAccessView(discord.ui.View):
         if not guild or not isinstance(member, discord.Member):
             return
 
-        role_title, form_channel_id, target_role_id, apply_role_id, _, _ = FORMS_CONFIG[role_key]
+        cog: ApplicationsCog | None = interaction.client.get_cog("ApplicationsCog")  # type: ignore
+        if cog and not await cog.is_form_enabled(role_key):
+            return await interaction.response.send_message(
+                f"🔒 Набор на должность **{FORMS_CONFIG[role_key][0]}** сейчас временно закрыт.",
+                ephemeral=True,
+            )
 
-        if any(r.id == target_role_id for r in member.roles):
+        role_title, _, form_channel_id, target_key, _, apply_key, _, _ = FORMS_CONFIG[role_key]
+
+        target_role = resolve_role(guild, target_key)
+        if target_role and target_role in member.roles:
             return await interaction.response.send_message(
                 f"✅ У вас уже есть должность **{role_title}**!", ephemeral=True
             )
@@ -161,7 +210,7 @@ class RequestAccessView(discord.ui.View):
                     ephemeral=True,
                 )
 
-        apply_role = guild.get_role(apply_role_id)
+        apply_role = resolve_role(guild, apply_key)
         if not apply_role:
             return await interaction.response.send_message(
                 "❌ Ошибка конфигурации: временная роль доступа не найдена. Сообщите администрации.",
@@ -199,19 +248,23 @@ class RequestAccessView(discord.ui.View):
             ephemeral=True,
         )
 
-    @discord.ui.button(label="Модератор", emoji="🛡️", style=discord.ButtonStyle.primary, custom_id="mw_req_mod")
+    @discord.ui.button(label="Модератор", emoji="🛡️", style=discord.ButtonStyle.primary, custom_id="mw_req_mod", row=0)
     async def btn_mod(self, interaction: discord.Interaction, button: discord.ui.Button):
         await self._grant_access(interaction, "moderator")
 
-    @discord.ui.button(label="Билдер", emoji="🏗️", style=discord.ButtonStyle.primary, custom_id="mw_req_builder")
+    @discord.ui.button(label="Билдер", emoji="🏗️", style=discord.ButtonStyle.primary, custom_id="mw_req_builder", row=0)
     async def btn_builder(self, interaction: discord.Interaction, button: discord.ui.Button):
         await self._grant_access(interaction, "builder")
 
-    @discord.ui.button(label="Тестер", emoji="🧪", style=discord.ButtonStyle.primary, custom_id="mw_req_tester")
+    @discord.ui.button(label="Тестер", emoji="🧪", style=discord.ButtonStyle.primary, custom_id="mw_req_tester", row=0)
     async def btn_tester(self, interaction: discord.Interaction, button: discord.ui.Button):
         await self._grant_access(interaction, "tester")
 
-    @discord.ui.button(label="Тех. Админ", emoji="⚙️", style=discord.ButtonStyle.primary, custom_id="mw_req_techadmin")
+    @discord.ui.button(label="Разработчик", emoji="💻", style=discord.ButtonStyle.primary, custom_id="mw_req_coder", row=1)
+    async def btn_coder(self, interaction: discord.Interaction, button: discord.ui.Button):
+        await self._grant_access(interaction, "coder")
+
+    @discord.ui.button(label="Тех. Админ", emoji="⚙️", style=discord.ButtonStyle.primary, custom_id="mw_req_techadmin", row=1)
     async def btn_techadmin(self, interaction: discord.Interaction, button: discord.ui.Button):
         await self._grant_access(interaction, "techadmin")
 
@@ -241,16 +294,16 @@ class RejectReasonModal(discord.ui.Modal, title="Отклонение заявк
 
         if not can_review_role(interaction.user, self.role_key):
             return await interaction.response.send_message(
-                get_reviewer_error_text(self.role_key),
+                get_reviewer_error_text(guild, self.role_key),
                 ephemeral=True,
             )
 
-        role_title, _, _, apply_role_id, _, _ = FORMS_CONFIG[self.role_key]
+        role_title, _, _, _, _, apply_key, _, _ = FORMS_CONFIG[self.role_key]
         reject_reason = self.reason.value.strip()
 
         candidate = guild.get_member(self.candidate_id)
         if candidate:
-            apply_role = guild.get_role(apply_role_id)
+            apply_role = resolve_role(guild, apply_key)
             if apply_role and apply_role in candidate.roles:
                 try:
                     await candidate.remove_roles(apply_role, reason=f"Заявка отклонена ({interaction.user})")
@@ -345,25 +398,28 @@ class AppAcceptButton(
 
         if not can_review_role(interaction.user, self.role_key):
             return await interaction.response.send_message(
-                get_reviewer_error_text(self.role_key),
+                get_reviewer_error_text(guild, self.role_key),
                 ephemeral=True,
             )
 
-        role_title, _, target_role_id, apply_role_id, _, _ = FORMS_CONFIG[self.role_key]
+        role_title, _, _, target_key, group_key, apply_key, _, _ = FORMS_CONFIG[self.role_key]
         candidate = guild.get_member(self.candidate_id)
         if not candidate:
             return await interaction.response.send_message("❌ Кандидат вышел с сервера.", ephemeral=True)
 
-        target_role = guild.get_role(target_role_id)
-        if target_role:
+        group_role = resolve_role(guild, group_key)
+        target_role = resolve_role(guild, target_key)
+        roles_to_add = [r for r in (group_role, target_role) if r]
+
+        if roles_to_add:
             try:
-                await candidate.add_roles(target_role, reason=f"Заявка одобрена ({interaction.user})")
+                await candidate.add_roles(*roles_to_add, reason=f"Заявка одобрена ({interaction.user})")
             except discord.Forbidden:
                 return await interaction.response.send_message(
-                    "❌ Ошибка прав: поставьте роль бота выше выдаваемой роли.", ephemeral=True
+                    "❌ Ошибка прав: поставьте роль бота выше выдаваемых ролей.", ephemeral=True
                 )
 
-        apply_role = guild.get_role(apply_role_id)
+        apply_role = resolve_role(guild, apply_key)
         if apply_role and apply_role in candidate.roles:
             try:
                 await candidate.remove_roles(apply_role, reason=f"Заявка одобрена ({interaction.user})")
@@ -377,12 +433,13 @@ class AppAcceptButton(
             )
             await db.commit()
 
+        given_mentions = ", ".join(r.mention for r in roles_to_add) if roles_to_add else role_title
         embeds = interaction.message.embeds
         if embeds:
             embeds[-1].color = discord.Color.green()
             embeds[-1].add_field(
                 name="✅ Принято",
-                value=f"Принял: {interaction.user.mention}\nРоль: {target_role.mention if target_role else role_title}",
+                value=f"Принял: {interaction.user.mention}\nВыданы роли: {given_mentions}",
                 inline=False,
             )
 
@@ -452,9 +509,11 @@ class AppDenyButton(
         return cls(int(match["user_id"]), match["role_key"])
 
     async def callback(self, interaction: discord.Interaction):
-        if not isinstance(interaction.user, discord.Member) or not can_review_role(interaction.user, self.role_key):
+        if not interaction.guild or not isinstance(interaction.user, discord.Member):
+            return
+        if not can_review_role(interaction.user, self.role_key):
             return await interaction.response.send_message(
-                get_reviewer_error_text(self.role_key),
+                get_reviewer_error_text(interaction.guild, self.role_key),
                 ephemeral=True,
             )
         await interaction.response.send_modal(
@@ -507,13 +566,105 @@ class ApplyStartView(discord.ui.View):
 class ApplicationsCog(commands.Cog):
     def __init__(self, bot: commands.Bot):
         self.bot = bot
-        self.active_users: set[int] = set()
+        self.active_users: dict[int, str] = {}  # user_id -> role_key
         self.bot.add_view(RequestAccessView())
         self.bot.add_dynamic_items(ApplyStartButton, AppAcceptButton, AppDenyButton)
         self.check_expired_access.start()
 
     def cog_unload(self):
         self.check_expired_access.cancel()
+        if self.active_users:
+            self.bot.loop.create_task(self._cleanup_interrupted_sessions())
+
+    async def _cleanup_interrupted_sessions(self):
+        """Уведомляет кандидатов и сбрасывает кулдаун, если модуль перезагрузился во время опроса в ЛС."""
+        interrupted = dict(self.active_users)
+        self.active_users.clear()
+
+        async with aiosqlite.connect(DB_PATH) as db:
+            for user_id, role_key in interrupted.items():
+                await db.execute(
+                    "DELETE FROM apply_access WHERE user_id = ? AND role_key = ?",
+                    (user_id, role_key),
+                )
+            await db.commit()
+
+        for user_id, role_key in interrupted.items():
+            user = self.bot.get_user(user_id)
+            if user:
+                try:
+                    await user.send(
+                        "⚠️ Бот был перезагружен во время заполнения вашей анкеты. "
+                        "Ваш кулдаун сброшен — вы можете запросить доступ и начать заново в любой момент."
+                    )
+                except discord.Forbidden:
+                    pass
+
+    async def _ensure_settings_table(self):
+        async with aiosqlite.connect(DB_PATH) as db:
+            await db.execute(
+                """
+                CREATE TABLE IF NOT EXISTS form_settings (
+                    role_key TEXT PRIMARY KEY,
+                    enabled INTEGER NOT NULL DEFAULT 1
+                )
+                """
+            )
+            await db.commit()
+
+    async def get_enabled_map(self) -> dict[str, bool]:
+        await self._ensure_settings_table()
+        default_cfg = getattr(config, "ENABLED_FORMS", {})
+        result = {k: bool(default_cfg.get(k, True)) for k in FORMS_CONFIG}
+
+        async with aiosqlite.connect(DB_PATH) as db:
+            async with db.execute("SELECT role_key, enabled FROM form_settings") as cursor:
+                rows = await cursor.fetchall()
+                for role_key, enabled in rows:
+                    if role_key in result:
+                        result[role_key] = bool(enabled)
+        return result
+
+    async def is_form_enabled(self, role_key: str) -> bool:
+        enabled_map = await self.get_enabled_map()
+        return enabled_map.get(role_key, True)
+
+    async def set_form_enabled(self, role_key: str, enabled: bool):
+        await self._ensure_settings_table()
+        async with aiosqlite.connect(DB_PATH) as db:
+            await db.execute(
+                """
+                INSERT INTO form_settings (role_key, enabled) VALUES (?, ?)
+                ON CONFLICT(role_key) DO UPDATE SET enabled = excluded.enabled
+                """,
+                (role_key, 1 if enabled else 0),
+            )
+            await db.commit()
+
+    def build_main_panel_embed(self, enabled_map: dict[str, bool]) -> discord.Embed:
+        lines = [
+            "Хочешь развивать сервер вместе с нами? Выбери интересующую должность ниже!\n"
+        ]
+        descriptions = {
+            "moderator": "слежка за порядком и помощь игрокам",
+            "builder": "строительство локаций, спавнов и ивент-зон",
+            "tester": "поиск багов, дюпов и проверка обновлений",
+            "coder": "написание плагинов, скриптов и серверных систем",
+            "techadmin": "настройка сборок, серверов и оптимизация",
+        }
+        for key, (title, emoji, _, _, _, _, _, _) in FORMS_CONFIG.items():
+            is_open = enabled_map.get(key, True)
+            status_tag = "🟢 `Открыт`" if is_open else "🔴 `Набор закрыт`"
+            lines.append(f"{emoji} **{title}** — {descriptions[key]} ({status_tag})")
+
+        lines.append("\n*После нажатия откроется доступ в канал анкетирования на **30 минут**.*")
+        embed = discord.Embed(
+            title="🪪 Набор в команду проекта MineWand",
+            description="\n".join(lines),
+            color=discord.Color.blurple(),
+        )
+        embed.set_footer(text="MineWand Recruitment • Нажмите на кнопку нужного отдела")
+        return embed
 
     @tasks.loop(seconds=30)
     async def check_expired_access(self):
@@ -537,10 +688,10 @@ class ApplicationsCog(commands.Cog):
         for user_id, role_key in expired:
             if role_key not in FORMS_CONFIG:
                 continue
-            apply_role_id = FORMS_CONFIG[role_key][3]
+            apply_key = FORMS_CONFIG[role_key][5]
             for guild in self.bot.guilds:
                 member = guild.get_member(user_id)
-                role = guild.get_role(apply_role_id)
+                role = resolve_role(guild, apply_key)
                 if member and role and role in member.roles:
                     try:
                         await member.remove_roles(role, reason="Истекли 30 минут доступа к анкете")
@@ -557,9 +708,16 @@ class ApplicationsCog(commands.Cog):
         if not guild or not isinstance(member, discord.Member) or role_key not in FORMS_CONFIG:
             return
 
-        role_title, _, target_role_id, apply_role_id, head_role_id, questions = FORMS_CONFIG[role_key]
+        if not await self.is_form_enabled(role_key):
+            return await interaction.response.send_message(
+                f"🔒 Набор на должность **{FORMS_CONFIG[role_key][0]}** сейчас закрыт.",
+                ephemeral=True,
+            )
 
-        if any(r.id == target_role_id for r in member.roles):
+        role_title, _, _, target_key, _, apply_key, head_key, questions = FORMS_CONFIG[role_key]
+
+        target_role = resolve_role(guild, target_key)
+        if target_role and target_role in member.roles:
             return await interaction.response.send_message(
                 f"✅ У вас уже есть должность **{role_title}**!", ephemeral=True
             )
@@ -578,8 +736,7 @@ class ApplicationsCog(commands.Cog):
                     description=(
                         f"Отвечайте на вопросы по очереди в этом чате.\n"
                         f"Всего вопросов: **{len(questions)}**.\n"
-                        f"Чтобы прервать заполнение, напишите `отмена`. \n"
-                        f"# :bangbang: Внимание! Некорректное заполнение заявки влечёт за собой отклонение заявки :bangbang: "
+                        f"Чтобы прервать заполнение, напишите `отмена`."
                     ),
                     color=discord.Color.blurple(),
                 )
@@ -590,7 +747,7 @@ class ApplicationsCog(commands.Cog):
                 ephemeral=True,
             )
 
-        self.active_users.add(member.id)
+        self.active_users[member.id] = role_key
         await interaction.response.send_message(
             f"📩 Анкета на должность **{role_title}** отправлена вам в личные сообщения!",
             ephemeral=True,
@@ -616,7 +773,7 @@ class ApplicationsCog(commands.Cog):
 
                 answers.append((question, ans_text or "—"))
 
-            apply_role = guild.get_role(apply_role_id)
+            apply_role = resolve_role(guild, apply_key)
             if apply_role and apply_role in member.roles:
                 try:
                     await member.remove_roles(apply_role, reason="Анкета успешно заполнена")
@@ -635,6 +792,9 @@ class ApplicationsCog(commands.Cog):
                 await dm.send("⚠️ Канал проверки заявок временно недоступен. Обратитесь к администрации.")
                 return
 
+            head_role = resolve_role(guild, head_key)
+            head_mention = head_role.mention if head_role else "Руководство"
+
             app_num = await next_counter("applications")
             embed = discord.Embed(
                 title=f"📋 Заявка #{app_num} • {role_title}",
@@ -642,7 +802,7 @@ class ApplicationsCog(commands.Cog):
                     f"**Кандидат:** {member.mention} (`{member}` / `{member.id}`)\n"
                     f"**На аккаунте с:** {discord.utils.format_dt(member.created_at, style='D')}\n"
                     f"**На сервере с:** {discord.utils.format_dt(member.joined_at, style='R') if member.joined_at else '—'}\n"
-                    f"**Рассматривает:** <@&{head_role_id}>"
+                    f"**Рассматривает:** {head_mention}"
                 ),
                 color=discord.Color.blurple(),
                 timestamp=discord.utils.utcnow(),
@@ -654,7 +814,7 @@ class ApplicationsCog(commands.Cog):
 
             embed.set_footer(text=f"ID кандидата: {member.id} • Отдел: {role_key}")
 
-            ping_text = f"<@&{head_role_id}>" if head_role_id else None
+            ping_text = head_role.mention if head_role else None
             sent_msg = await review_channel.send(
                 content=ping_text,
                 embed=embed,
@@ -683,7 +843,7 @@ class ApplicationsCog(commands.Cog):
         except asyncio.TimeoutError:
             await dm.send("⏰ Время на заполнение анкеты (30 минут) истекло. Вы можете запросить доступ заново.")
         finally:
-            self.active_users.discard(member.id)
+            self.active_users.pop(member.id, None)
 
     @app_commands.command(name="setup_applications", description="Опубликовать панели набора и кнопки подачи заявок")
     @app_commands.default_permissions(administrator=True)
@@ -697,71 +857,138 @@ class ApplicationsCog(commands.Cog):
                 ephemeral=True,
             )
 
+        enabled_map = await self.get_enabled_map()
+
         main_ch = interaction.guild.get_channel(config.CH_APPLICATIONS)
         if isinstance(main_ch, discord.TextChannel):
-            main_embed = discord.Embed(
-                title="🪪 Набор в команду проекта MineWand",
-                description=(
-                    "Хочешь развивать сервер вместе с нами? Выбери интересующую должность ниже!\n\n"
-                    "🛡️ **Модератор** — слежка за порядком и помощь игрокам\n"
-                    "🏗️ **Билдер** — строительство локаций, спавнов и ивент-зон\n"
-                    "🧪 **Тестер** — поиск багов, дюпов и проверка обновлений\n"
-                    "⚙️ **Тех. Админ** — настройка сборок, плагинов, серверов и оптимизация\n\n"
-                    "*После нажатия откроется доступ в канал анкетирования на **30 минут**.*"
-                ),
-                color=discord.Color.blurple(),
+            await main_ch.send(
+                embed=self.build_main_panel_embed(enabled_map),
+                view=RequestAccessView(enabled_map),
             )
-            main_embed.set_footer(text="MineWand Recruitment • Нажмите на кнопку нужного отдела")
-            await main_ch.send(embed=main_embed, view=RequestAccessView())
 
-        sent_forms: set[int] = set()
-        for role_key, (role_title, form_ch_id, _, _, _, _) in FORMS_CONFIG.items():
-            if not form_ch_id or form_ch_id in sent_forms:
+        channel_roles: dict[int, list[str]] = {}
+        for role_key, (_, _, form_ch_id, _, _, _, _, _) in FORMS_CONFIG.items():
+            if not form_ch_id or not enabled_map.get(role_key, True):
                 continue
+            channel_roles.setdefault(form_ch_id, []).append(role_key)
+
+        for form_ch_id, keys in channel_roles.items():
             form_ch = interaction.guild.get_channel(form_ch_id)
-            if isinstance(form_ch, discord.TextChannel):
-                sent_forms.add(form_ch_id)
-                f_embed = discord.Embed(
-                    title=f"📝 Анкетирование • {role_title}",
-                    description=(
-                        "Нажмите на зелёную кнопку **«Подать заявку»** ниже.\n"
-                        "Бот отправит вам вопросы в личные сообщения — убедитесь, что ЛС от участников сервера открыты."
-                    ),
-                    color=discord.Color.green(),
-                )
-                await form_ch.send(embed=f_embed, view=ApplyStartView(role_key))
+            if not isinstance(form_ch, discord.TextChannel):
+                continue
+
+            titles = " / ".join(FORMS_CONFIG[k][0] for k in keys)
+            f_embed = discord.Embed(
+                title=f"📝 Анкетирование • {titles}",
+                description=(
+                    "Нажмите на зелёную кнопку подачи заявки ниже.\n"
+                    "Бот отправит вам вопросы в личные сообщения — убедитесь, что ЛС от участников сервера открыты."
+                ),
+                color=discord.Color.green(),
+            )
+            view = discord.ui.View(timeout=None)
+            for k in keys:
+                btn = ApplyStartButton(k)
+                if len(keys) > 1:
+                    btn.item.label = f"Подать заявку ({FORMS_CONFIG[k][0]})"
+                view.add_item(btn)
+            await form_ch.send(embed=f_embed, view=view)
 
         await interaction.response.send_message(
-            "✅ Панель выбора должностей и кнопки в каналах анкет опубликованы!",
+            "✅ Панель выбора должностей и кнопки в активных каналах анкет опубликованы!",
+            ephemeral=True,
+        )
+
+    @app_commands.command(name="toggle_application", description="Включить или отключить набор по выбранной анкете")
+    @app_commands.default_permissions(administrator=True)
+    @app_commands.choices(
+        role_key=[
+            app_commands.Choice(name="Модератор (moderator)", value="moderator"),
+            app_commands.Choice(name="Билдер (builder)", value="builder"),
+            app_commands.Choice(name="Тестер (tester)", value="tester"),
+            app_commands.Choice(name="Разработчик (coder)", value="coder"),
+            app_commands.Choice(name="Тех. Админ (techadmin)", value="techadmin"),
+        ],
+        state=[
+            app_commands.Choice(name="Включить набор (Открыть)", value="on"),
+            app_commands.Choice(name="Отключить набор (Закрыть)", value="off"),
+        ],
+    )
+    async def toggle_application(
+        self,
+        interaction: discord.Interaction,
+        role_key: app_commands.Choice[str],
+        state: app_commands.Choice[str],
+    ):
+        if not interaction.guild or not isinstance(interaction.user, discord.Member) or not is_boss(interaction.user):
+            return await interaction.response.send_message(
+                "❌ Недостаточно прав для управления набором.",
+                ephemeral=True,
+            )
+
+        is_open = state.value == "on"
+        await self.set_form_enabled(role_key.value, is_open)
+        enabled_map = await self.get_enabled_map()
+
+        updated_panel = False
+        main_ch = interaction.guild.get_channel(config.CH_APPLICATIONS)
+        if isinstance(main_ch, discord.TextChannel) and self.bot.user:
+            async for msg in main_ch.history(limit=10):
+                if msg.author.id == self.bot.user.id and msg.embeds:
+                    try:
+                        await msg.edit(
+                            embed=self.build_main_panel_embed(enabled_map),
+                            view=RequestAccessView(enabled_map),
+                        )
+                        updated_panel = True
+                    except discord.Forbidden:
+                        pass
+                    break
+
+        status_word = "открыт 🟢" if is_open else "закрыт 🔴"
+        panel_note = (
+            f"Главная панель в <#{config.CH_APPLICATIONS}> обновлена автоматически."
+            if updated_panel
+            else "Обновите панель через `/setup_applications`."
+        )
+        await interaction.response.send_message(
+            f"✅ Набор на должность **{FORMS_CONFIG[role_key.value][0]}** теперь **{status_word}**.\n{panel_note}",
             ephemeral=True,
         )
 
     @app_commands.command(name="reset_apply_cooldown", description="Сбросить кулдаун подачи заявки для участника")
     @app_commands.default_permissions(administrator=True)
-    @app_commands.describe(member="Участник сервера", role_key="Код должности (moderator, builder, techadmin, tester)")
-    async def reset_apply_cooldown(self, interaction: discord.Interaction, member: discord.Member, role_key: str):
-        if not isinstance(interaction.user, discord.Member) or not is_boss(interaction.user):
+    @app_commands.choices(
+        role_key=[
+            app_commands.Choice(name="Модератор (moderator)", value="moderator"),
+            app_commands.Choice(name="Билдер (builder)", value="builder"),
+            app_commands.Choice(name="Тестер (tester)", value="tester"),
+            app_commands.Choice(name="Разработчик (coder)", value="coder"),
+            app_commands.Choice(name="Тех. Админ (techadmin)", value="techadmin"),
+        ]
+    )
+    async def reset_apply_cooldown(
+        self,
+        interaction: discord.Interaction,
+        member: discord.Member,
+        role_key: app_commands.Choice[str],
+    ):
+        if not interaction.guild or not isinstance(interaction.user, discord.Member) or not is_boss(interaction.user):
             return await interaction.response.send_message(
                 "❌ Недостаточно прав для использования этой команды.",
                 ephemeral=True,
             )
 
-        role_key = role_key.lower().strip()
-        if role_key not in FORMS_CONFIG:
-            return await interaction.response.send_message(
-                f"❌ Неверный код должности. Доступные: `{', '.join(FORMS_CONFIG.keys())}`",
-                ephemeral=True,
-            )
-
+        key = role_key.value
         async with aiosqlite.connect(DB_PATH) as db:
             await db.execute(
                 "DELETE FROM apply_access WHERE user_id = ? AND role_key = ?",
-                (member.id, role_key),
+                (member.id, key),
             )
             await db.commit()
 
-        apply_role_id = FORMS_CONFIG[role_key][3]
-        apply_role = interaction.guild.get_role(apply_role_id) if interaction.guild else None
+        apply_key = FORMS_CONFIG[key][5]
+        apply_role = resolve_role(interaction.guild, apply_key)
         if apply_role and apply_role in member.roles:
             try:
                 await member.remove_roles(apply_role, reason=f"Сброс кулдауна ({interaction.user})")
@@ -769,7 +996,7 @@ class ApplicationsCog(commands.Cog):
                 pass
 
         await interaction.response.send_message(
-            f"✅ Кулдаун заявки **{FORMS_CONFIG[role_key][0]}** для {member.mention} сброшен.",
+            f"✅ Кулдаун заявки **{FORMS_CONFIG[key][0]}** для {member.mention} сброшен.",
             ephemeral=True,
         )
 

@@ -20,7 +20,7 @@ BOSS_ROLE_NAMES = {
     "👑 Owner",
     "Project Lead Admin",
     "Discord Lead Admin",
-    "Lead Tech. Admin",
+    "Lead Tech Admin",
     "Curator",
     "Discord Admin",
     "Tech Admin",

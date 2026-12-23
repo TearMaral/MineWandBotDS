@@ -400,7 +400,7 @@ class PermissionsCog(commands.Cog):
 
         overwrites[everyone] = discord.PermissionOverwrite(view_channel=False)
 
-        for key in GROUP_HIGH_MGMT + ["ROLE_ADMIN_DS"]:
+        for key in ["ROLE_OWNER", "ROLE_PROJECT_LEAD_ADMIN", "ROLE_DISCORD_LEAD_ADMIN", "ROLE_CURATOR", "ROLE_ADMIN_DS"]:
             role = resolve_role(guild, key)
             if role:
                 overwrites[role] = discord.PermissionOverwrite(
@@ -415,6 +415,9 @@ class PermissionsCog(commands.Cog):
                     mute_members=True,
                     move_members=True,
                 )
+        if r_lead_tech:
+            overwrites[r_lead_tech] = self._allow_write(channel)
+
 
         if profile in ("important_readonly", "events_public"):
             if r_verified:
@@ -533,7 +536,7 @@ class PermissionsCog(commands.Cog):
                     )
 
         elif profile == "high_staff":
-            for key in GROUP_HIGH_MGMT + GROUP_ADMINS:
+            for key in ["ROLE_OWNER"] + GROUP_HIGH_MGMT + GROUP_ADMINS:
                 role = resolve_role(guild, key)
                 if role:
                     overwrites[role] = self._allow_write(channel)
@@ -549,7 +552,7 @@ class PermissionsCog(commands.Cog):
                     overwrites[role] = self._allow_write(channel)
 
         elif profile == "logs":
-            for key in GROUP_HIGH_MGMT + GROUP_ADMINS + GROUP_SR_MODS:
+            for key in ["ROLE_OWNER"] + GROUP_HIGH_MGMT + GROUP_ADMINS + GROUP_SR_MODS:
                 role = resolve_role(guild, key)
                 if role:
                     overwrites[role] = self._allow_readonly(channel)
@@ -645,6 +648,7 @@ class PermissionsCog(commands.Cog):
 
     @commands.command(name="setup_channels", aliases=["создать_каналы"])
     async def setup_channels_cmd(self, ctx: commands.Context):
+        ctx.author.id == ctx.guild.owner_id or (is_boss(ctx.author) and ctx.author.guild_permissions.manage_channels)
         """Разворачивает все категории и каналы с разделителем ・ и автонастройкой прав."""
         if not ctx.guild or not isinstance(ctx.author, discord.Member) or not is_boss(ctx.author):
             return await ctx.send("❌ Недостаточно прав.", delete_after=5)

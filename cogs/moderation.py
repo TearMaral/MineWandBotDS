@@ -6,7 +6,7 @@ from discord import app_commands
 from discord.ext import commands
 import config
 from database import DB_PATH
-from utils.checks import is_boss, is_staff
+from utils.checks import is_boss, is_staff, is_moderator
 
 
 def parse_duration(duration_str: str) -> timedelta | None:
@@ -36,6 +36,11 @@ class ModerationCog(commands.Cog):
     def __init__(self, bot: commands.Bot):
         self.bot = bot
 
+    def _has_perm(self, member: discord.Member, perm_name: str) -> bool:
+        if member.id == member.guild.owner_id:
+            return True
+        return bool(getattr(member.guild_permissions, perm_name, False))
+
     async def _send_mod_log(self, guild: discord.Guild, embed: discord.Embed):
         log_ch = guild.get_channel(config.CH_LOGS)
         if isinstance(log_ch, discord.TextChannel):
@@ -46,7 +51,7 @@ class ModerationCog(commands.Cog):
 
     def _can_moderate(self, moderator: discord.Member, target: discord.Member) -> str | None:
         """Проверяет права и иерархию перед наказанием. Возвращает текст ошибки или None."""
-        if not is_staff(moderator):
+        if not is_moderator(moderator):
             return "❌ У вас нет прав модератора."
         if target.id == moderator.id:
             return "❌ Нельзя применить наказание к самому себе."
@@ -57,6 +62,9 @@ class ModerationCog(commands.Cog):
         if moderator.id != moderator.guild.owner_id and target.top_role >= moderator.top_role:
             return "❌ Вы не можете наказывать участника с ролью выше или равной вашей."
         return None
+
+    def _has_perm(self, member: discord.Member, perm_name: str) -> bool:
+        return member.id == member.guild.owner_id or bool(getattr(member.guild_permissions, perm_name, False))
 
     # --- /WARN ---
 
@@ -253,11 +261,18 @@ class ModerationCog(commands.Cog):
         if not interaction.guild or not isinstance(interaction.user, discord.Member):
             return
 
+        if not self._has_perm(interaction.user, "moderate_members"):
+            return await interaction.response.send_message(
+                "❌ У вашей роли нет права **«Отправлять в тайм-аут»** (`moderate_members`).",
+                ephemeral=True,
+            )
+
         err = self._can_moderate(interaction.user, member)
         if err:
             return await interaction.response.send_message(err, ephemeral=True)
 
         delta = parse_duration(duration)
+
         if not delta:
             return await interaction.response.send_message(
                 "❌ Неверный формат времени. Используйте `10m`, `2h` или `1d` (максимум 28 дней).",
@@ -310,8 +325,17 @@ class ModerationCog(commands.Cog):
     @app_commands.command(name="unmute", description="Снять тайм-аут (мут) с участника")
     @app_commands.describe(member="Участник сервера")
     async def unmute_cmd(self, interaction: discord.Interaction, member: discord.Member):
-        if not interaction.guild or not isinstance(interaction.user, discord.Member) or not is_staff(interaction.user):
-            return await interaction.response.send_message("❌ Доступно только модерации.", ephemeral=True)
+        if (
+            not interaction.guild
+            or not isinstance(interaction.user, discord.Member)
+            or not is_moderator(interaction.user)
+            or not self._has_perm(interaction.user, "moderate_members")
+        ):
+            return await interaction.response.send_message(
+                "❌ У вашей роли нет права **«Отправлять в тайм-аут»** (`moderate_members`).",
+                ephemeral=True,
+            )
+
 
         if not member.is_timed_out():
             return await interaction.response.send_message(
@@ -348,6 +372,12 @@ class ModerationCog(commands.Cog):
     ):
         if not interaction.guild or not isinstance(interaction.user, discord.Member):
             return
+
+        if not self._has_perm(interaction.user, "kick_members"):
+            return await interaction.response.send_message(
+                "❌ У вашей роли нет права **«Выгонять участников»** (`kick_members`).",
+                ephemeral=True,
+            )
 
         err = self._can_moderate(interaction.user, member)
         if err:
@@ -405,8 +435,12 @@ class ModerationCog(commands.Cog):
         if not interaction.guild or not isinstance(interaction.user, discord.Member):
             return
 
-        if not is_staff(interaction.user):
-            return await interaction.response.send_message("❌ У вас нет прав модератора.", ephemeral=True)
+        if not is_moderator(interaction.user) or not self._has_perm(interaction.user, "ban_members"):
+            return await interaction.response.send_message(
+                "❌ У вашей роли нет права **«Банить участников»** (`ban_members`).",
+                ephemeral=True,
+            )
+
 
         member = interaction.guild.get_member(user.id)
         if member:
@@ -463,10 +497,17 @@ class ModerationCog(commands.Cog):
         user_id: str,
         reason: str = "Апелляция / решение руководства",
     ):
-        if not interaction.guild or not isinstance(interaction.user, discord.Member) or not is_boss(interaction.user):
+        if (
+            not interaction.guild
+            or not isinstance(interaction.user, discord.Member)
+            or not is_boss(interaction.user)
+            or not self._has_perm(interaction.user, "ban_members")
+        ):
             return await interaction.response.send_message(
-                "❌ Разбан доступен только руководству и главам отделов.", ephemeral=True
+                "❌ Разбан доступен только руководству с правом **«Банить участников»** (`ban_members`).",
+                ephemeral=True,
             )
+
 
         if not user_id.isdigit():
             return await interaction.response.send_message("❌ Укажите корректный числовой Discord ID.", ephemeral=True)
@@ -502,8 +543,17 @@ class ModerationCog(commands.Cog):
     @app_commands.command(name="clear", description="Очистить последние сообщения в текущем канале")
     @app_commands.describe(amount="Количество сообщений для удаления (от 1 до 100)")
     async def clear_cmd(self, interaction: discord.Interaction, amount: app_commands.Range[int, 1, 100]):
-        if not interaction.guild or not isinstance(interaction.user, discord.Member) or not is_staff(interaction.user):
-            return await interaction.response.send_message("❌ Доступно только модерации.", ephemeral=True)
+        if (
+            not interaction.guild
+            or not isinstance(interaction.user, discord.Member)
+            or not is_moderator(interaction.user)
+            or not self._has_perm(interaction.user, "manage_messages")
+        ):
+            return await interaction.response.send_message(
+                "❌ У вашей роли нет права **«Управлять сообщениями»** (`manage_messages`).",
+                ephemeral=True,
+            )
+
 
         if not isinstance(interaction.channel, discord.TextChannel):
             return
@@ -534,14 +584,23 @@ class ModerationCog(commands.Cog):
         interaction: discord.Interaction,
         seconds: app_commands.Range[int, 0, 21600],
     ):
-        if not interaction.guild or not isinstance(interaction.user, discord.Member) or not is_staff(interaction.user):
-            return await interaction.response.send_message("❌ Доступно только модерации.", ephemeral=True)
+        if (
+            not interaction.guild
+            or not isinstance(interaction.user, discord.Member)
+            or not is_moderator(interaction.user)
+            or not self._has_perm(interaction.user, "manage_messages")
+        ):
+            return await interaction.response.send_message(
+                "❌ У вашей роли нет права **«Управлять сообщениями»** (`manage_messages`).",
+                ephemeral=True,
+            )
 
         if not isinstance(interaction.channel, discord.TextChannel):
             return
 
         try:
             await interaction.channel.edit(
+
                 slowmode_delay=seconds,
                 reason=f"Медленный режим изменён ({interaction.user})",
             )
@@ -560,8 +619,20 @@ class ModerationCog(commands.Cog):
     @app_commands.command(name="lock", description="Закрыть текущий канал для отправки сообщений участниками")
     @app_commands.describe(reason="Причина блокировки канала")
     async def lock_cmd(self, interaction: discord.Interaction, reason: str = "Временная блокировка чата модерацией"):
-        if not interaction.guild or not isinstance(interaction.user, discord.Member) or not is_staff(interaction.user):
-            return await interaction.response.send_message("❌ Доступно только модерации.", ephemeral=True)
+        if (
+            not interaction.guild
+            or not isinstance(interaction.user, discord.Member)
+            or not is_moderator(interaction.user)
+            or not (
+                self._has_perm(interaction.user, "kick_members")
+                or self._has_perm(interaction.user, "manage_channels")
+            )
+        ):
+            return await interaction.response.send_message(
+                "❌ Закрыть канал может только модерация с правом `kick_members` или `manage_channels`.",
+                ephemeral=True,
+            )
+
 
         if not isinstance(interaction.channel, discord.TextChannel):
             return
@@ -599,8 +670,20 @@ class ModerationCog(commands.Cog):
 
     @app_commands.command(name="unlock", description="Открыть текущий канал для отправки сообщений")
     async def unlock_cmd(self, interaction: discord.Interaction):
-        if not interaction.guild or not isinstance(interaction.user, discord.Member) or not is_staff(interaction.user):
-            return await interaction.response.send_message("❌ Доступно только модерации.", ephemeral=True)
+        if (
+            not interaction.guild
+            or not isinstance(interaction.user, discord.Member)
+            or not is_moderator(interaction.user)
+            or not (
+                self._has_perm(interaction.user, "kick_members")
+                or self._has_perm(interaction.user, "manage_channels")
+            )
+        ):
+            return await interaction.response.send_message(
+                "❌ Открыть канал может только модерация с правом `kick_members` или `manage_channels`.",
+                ephemeral=True,
+            )
+
 
         if not isinstance(interaction.channel, discord.TextChannel):
             return

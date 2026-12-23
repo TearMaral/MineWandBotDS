@@ -11,37 +11,54 @@ class GitHubFeedCog(commands.Cog):
     def __init__(self, bot: commands.Bot):
         self.bot = bot
         self.runner: web.AppRunner | None = None
-        self.port = int(os.getenv("GITHUB_WEBHOOK_PORT", 8080))
+        try:
+            self.port = int(os.getenv("GITHUB_WEBHOOK_PORT", "8080"))
+        except ValueError:
+            self.port = 8080
         self.secret = os.getenv("GITHUB_WEBHOOK_SECRET", "").encode("utf-8")
+        self.allow_insecure = os.getenv("GITHUB_ALLOW_INSECURE_WEBHOOK", "0") == "1"
 
     async def cog_load(self):
         """Запускает встроенный HTTP-сервер при загрузке модуля."""
+        if not self.secret and not self.allow_insecure:
+            print(
+                "[GitHubFeed] ВНИМАНИЕ: GITHUB_WEBHOOK_SECRET не задан — входящие вебхуки будут отклоняться (401)."
+            )
+
         app = web.Application()
         app.router.add_post("/github", self.handle_webhook)
 
         self.runner = web.AppRunner(app)
         await self.runner.setup()
-        site = web.TCPSite(self.runner, host="0.0.0.0", port=self.port)
-        await site.start()
-        print(f"[GitHubFeed] Вебхук-сервер запущен на порту {self.port} (/github)")
+        try:
+            site = web.TCPSite(self.runner, host="0.0.0.0", port=self.port, reuse_address=True)
+            await site.start()
+            print(f"[GitHubFeed] Вебхук-сервер запущен на порту {self.port} (/github)")
+        except OSError as exc:
+            print(f"[GitHubFeed] ❌ Не удалось открыть порт {self.port}: {exc}")
+            await self.runner.cleanup()
+            self.runner = None
 
     async def cog_unload(self):
         """Аккуратно останавливает HTTP-сервер при выгрузке или перезагрузке кога."""
         if self.runner:
             await self.runner.cleanup()
+            self.runner = None
             print("[GitHubFeed] Вебхук-сервер остановлен.")
 
     def _verify_signature(self, payload_body: bytes, signature_header: str | None) -> bool:
         """Проверяет криптографическую подпись GitHub X-Hub-Signature-256."""
         if not self.secret:
-            return True
+            return self.allow_insecure
         if not signature_header or not signature_header.startswith("sha256="):
             return False
         expected = "sha256=" + hmac.new(self.secret, payload_body, hashlib.sha256).hexdigest()
         return hmac.compare_digest(expected, signature_header)
 
     def _get_target_channel(self) -> discord.TextChannel | None:
-        channel_id = getattr(config, "CH_GITHUB_FEED", config.CH_CHAT_ADMINS)
+        channel_id = getattr(config, "CH_GITHUB_FEED", 0) or getattr(config, "CH_CHAT_ADMINS", 0)
+        if not channel_id:
+            return None
         for guild in self.bot.guilds:
             ch = guild.get_channel(channel_id)
             if isinstance(ch, discord.TextChannel):
@@ -68,72 +85,84 @@ class GitHubFeedCog(commands.Cog):
         if not channel:
             return web.Response(status=200, text="Target channel not found")
 
-        # 1. СОБЫТИЕ PUSH (НОВЫЕ КОММИТЫ)
-        if event_type == "push":
-            commits = data.get("commits", [])
-            if not commits:
-                return web.Response(status=200, text="No commits")
+        try:
+            # 1. СОБЫТИЕ PUSH (НОВЫЕ КОММИТЫ)
+            if event_type == "push":
+                commits = data.get("commits", [])
+                if not commits:
+                    return web.Response(status=200, text="No commits")
 
-            repo = data.get("repository", {})
-            repo_name = repo.get("full_name", "Repository")
-            repo_url = repo.get("html_url", "")
-            branch = data.get("ref", "").replace("refs/heads/", "")
-            pusher = data.get("pusher", {}).get("name", "Unknown")
-            compare_url = data.get("compare", repo_url)
+                repo = data.get("repository", {})
+                repo_name = repo.get("full_name", "Repository")
+                repo_url = repo.get("html_url") or ""
+                branch = (data.get("ref") or "").replace("refs/heads/", "")
+                pusher = (data.get("pusher") or {}).get("name", "Unknown")
+                compare_url = data.get("compare") or repo_url or None
 
-            lines = []
-            for c in commits[:10]:
-                short_sha = c.get("id", "")[:7]
-                c_url = c.get("url", repo_url)
-                msg = c.get("message", "").splitlines()[0][:75]
-                author = c.get("author", {}).get("name", pusher)
-                lines.append(f"[`{short_sha}`]({c_url}) {msg} — *{author}*")
+                lines: list[str] = []
+                for c in commits[:10]:
+                    short_sha = (c.get("id") or "")[:7]
+                    c_url = c.get("url") or repo_url
+                    msg_lines = (c.get("message") or "").splitlines()
+                    msg = (msg_lines[0] if msg_lines else "(без сообщения)")[:75]
+                    author = (c.get("author") or {}).get("name", pusher)
+                    entry = (
+                        f"[`{short_sha}`]({c_url}) {msg} — *{author}*"
+                        if c_url
+                        else f"`{short_sha}` {msg} — *{author}*"
+                    )
+                    if len("\n".join(lines + [entry])) > 3900:
+                        break
+                    lines.append(entry)
 
-            if len(commits) > 10:
-                lines.append(f"*...и ещё {len(commits) - 10} коммит(ов)*")
+                if len(commits) > 10:
+                    lines.append(f"*...и ещё {len(commits) - 10} коммит(ов)*")
 
-            embed = discord.Embed(
-                title=f"📦 [{repo_name}:{branch}] Новые коммиты ({len(commits)})",
-                url=compare_url,
-                description="\n".join(lines),
-                color=discord.Color.blurple(),
-                timestamp=discord.utils.utcnow(),
-            )
-            embed.set_footer(text=f"Отправил: {pusher}")
-            await channel.send(embed=embed)
+                embed = discord.Embed(
+                    title=f"📦 [{repo_name}:{branch}] Новые коммиты ({len(commits)})"[:256],
+                    url=compare_url,
+                    description="\n".join(lines)[:4096],
+                    color=discord.Color.blurple(),
+                    timestamp=discord.utils.utcnow(),
+                )
+                embed.set_footer(text=f"Отправил: {pusher}")
+                await channel.send(embed=embed)
 
-        # 2. СОБЫТИЕ PULL REQUEST
-        elif event_type == "pull_request":
-            action = data.get("action")
-            if action not in ("opened", "closed", "reopened"):
-                return web.Response(status=200, text="Ignored PR action")
+            # 2. СОБЫТИЕ PULL REQUEST
+            elif event_type == "pull_request":
+                action = data.get("action")
+                if action not in ("opened", "closed", "reopened"):
+                    return web.Response(status=200, text="Ignored PR action")
 
-            pr = data.get("pull_request", {})
-            repo_name = data.get("repository", {}).get("full_name", "Repository")
-            pr_num = pr.get("number")
-            pr_title = pr.get("title", "Без названия")
-            pr_url = pr.get("html_url", "")
-            user = pr.get("user", {}).get("login", "Unknown")
-            merged = pr.get("merged", False)
+                pr = data.get("pull_request") or {}
+                repo_name = (data.get("repository") or {}).get("full_name", "Repository")
+                pr_num = pr.get("number")
+                pr_title = (pr.get("title") or "Без названия")[:256]
+                pr_url = pr.get("html_url") or None
+                user = (pr.get("user") or {}).get("login", "Unknown")
+                merged = bool(pr.get("merged", False))
 
-            if action == "closed" and merged:
-                status_text = "🟣 Pull Request влит в ветку (Merged)"
-                color = discord.Color.purple()
-            elif action == "closed":
-                status_text = "🔴 Pull Request закрыт"
-                color = discord.Color.red()
-            else:
-                status_text = "🟢 Новый Pull Request открыт"
-                color = discord.Color.green()
+                if action == "closed" and merged:
+                    status_text = "🟣 Pull Request влит в ветку (Merged)"
+                    color = discord.Color.purple()
+                elif action == "closed":
+                    status_text = "🔴 Pull Request закрыт"
+                    color = discord.Color.red()
+                else:
+                    status_text = "🟢 Новый Pull Request открыт"
+                    color = discord.Color.green()
 
-            embed = discord.Embed(
-                title=f"{status_text} #{pr_num}",
-                url=pr_url,
-                description=f"**Репозиторий:** `{repo_name}`\n**Название:** {pr_title}\n**Автор:** `{user}`",
-                color=color,
-                timestamp=discord.utils.utcnow(),
-            )
-            await channel.send(embed=embed)
+                embed = discord.Embed(
+                    title=f"{status_text} #{pr_num}"[:256],
+                    url=pr_url,
+                    description=f"**Репозиторий:** `{repo_name}`\n**Название:** {pr_title}\n**Автор:** `{user}`",
+                    color=color,
+                    timestamp=discord.utils.utcnow(),
+                )
+                await channel.send(embed=embed)
+        except (discord.Forbidden, discord.HTTPException) as exc:
+            print(f"[GitHubFeed] Не удалось отправить уведомление в Discord: {exc}")
+            return web.Response(status=502, text="Failed to post to Discord")
 
         return web.Response(status=200, text="OK")
 

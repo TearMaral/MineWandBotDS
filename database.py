@@ -1,11 +1,16 @@
+import os
 import aiosqlite
 
-DB_PATH = "database.db"
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+DB_PATH = os.path.join(BASE_DIR, "database.db")
 
 
 async def init_db():
     """Создаёт все необходимые таблицы при первом запуске бота."""
     async with aiosqlite.connect(DB_PATH) as db:
+        await db.execute("PRAGMA journal_mode=WAL")
+        await db.execute("PRAGMA busy_timeout=5000")
+
         # 1. Глобальные счётчики (номер задачи, номер тикета и т.д.)
         await db.execute("""
             CREATE TABLE IF NOT EXISTS counters (
@@ -39,15 +44,13 @@ async def init_db():
             )
         """)
 
-        # 4. Временные голосовые каналы (чтобы помнить владельца после рестарта)
+        # 4. Временные голосовые каналы (владелец после рестарта)
         await db.execute("""
             CREATE TABLE IF NOT EXISTS temp_voices (
                 channel_id INTEGER PRIMARY KEY,
                 owner_id INTEGER NOT NULL
             )
         """)
-
-        await db.commit()
 
         # 5. Доступ к каналам анкет (таймер на 30 мин + кулдаун 24 часа)
         await db.execute("""
@@ -71,7 +74,7 @@ async def init_db():
                 created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
             )
         """)
-        
+
         # 7. Учёт времени персонала в голосовых каналах (в секундах)
         await db.execute("""
             CREATE TABLE IF NOT EXISTS staff_voice_time (
@@ -80,11 +83,13 @@ async def init_db():
             )
         """)
 
+        await db.commit()
 
 
 async def next_counter(name: str) -> int:
     """Увеличивает счётчик на 1 и возвращает новое значение."""
     async with aiosqlite.connect(DB_PATH) as db:
+        await db.execute("PRAGMA busy_timeout=5000")
         await db.execute(
             "INSERT INTO counters (name, value) VALUES (?, 1) "
             "ON CONFLICT(name) DO UPDATE SET value = value + 1",

@@ -1,26 +1,39 @@
+import os
 import discord
 import config
 
-# Впиши сюда свой личный Discord ID (чтобы права работали на любом сервере без привязки к ролям)
-BOT_OWNERS = {
-    123456789012345678,  # <-- ЗАМЕНИ НА СВОЙ DISCORD ID
-}
+
+def _load_bot_owners() -> set[int]:
+    owners: set[int] = set()
+    raw = os.getenv("BOT_OWNERS", "")
+    for part in raw.replace(";", ",").split(","):
+        token = part.strip()
+        if token.isdigit():
+            owners.add(int(token))
+    return owners
+
+
+# ID владельцев берутся из переменной BOT_OWNERS в .env (через запятую)
+BOT_OWNERS: set[int] = _load_bot_owners()
 
 BOSS_ROLE_NAMES = {
     "👑 Owner",
     "Project Lead Admin",
     "Discord Lead Admin",
-    "Lead Tech Admin",
+    "Lead Tech. Admin",
     "Curator",
     "Discord Admin",
     "Tech Admin",
     "Staff Manager",
 }
 
-STAFF_ROLE_NAMES = BOSS_ROLE_NAMES | {
+MOD_ROLE_NAMES = BOSS_ROLE_NAMES | {
     "Sr. Moderator",
     "Moderator",
     "Jr. Moderator",
+}
+
+STAFF_ROLE_NAMES = MOD_ROLE_NAMES | {
     "Trainee",
     "Ticket Support",
     "Builder",
@@ -28,8 +41,10 @@ STAFF_ROLE_NAMES = BOSS_ROLE_NAMES | {
 }
 
 
-def is_boss(member: discord.Member) -> bool:
+def is_boss(member: discord.abc.User | discord.Member) -> bool:
     """Проверяет, относится ли участник к руководству или администрации."""
+    if not isinstance(member, discord.Member) or not member.guild:
+        return member.id in BOT_OWNERS
     if member.id in BOT_OWNERS:
         return True
     if member.id == member.guild.owner_id:
@@ -40,8 +55,20 @@ def is_boss(member: discord.Member) -> bool:
     return any(role.id in boss_ids or role.name in BOSS_ROLE_NAMES for role in member.roles)
 
 
-def is_staff(member: discord.Member) -> bool:
+def is_moderator(member: discord.abc.User | discord.Member) -> bool:
+    """Проверяет право на модерацию (без Builder/Tester/Trainee/Ticket Support)."""
+    if not isinstance(member, discord.Member) or not member.guild:
+        return False
+    if is_boss(member):
+        return True
+    mod_ids = set(getattr(config, "MOD_ROLES", []))
+    return any(role.id in mod_ids or role.name in MOD_ROLE_NAMES for role in member.roles)
+
+
+def is_staff(member: discord.abc.User | discord.Member) -> bool:
     """Проверяет, относится ли участник к персоналу проекта."""
+    if not isinstance(member, discord.Member) or not member.guild:
+        return False
     if is_boss(member):
         return True
     staff_ids = set(getattr(config, "STAFF_ROLES", []))

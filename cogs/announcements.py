@@ -13,8 +13,6 @@ EMBED_COLORS = {
 }
 
 
-# --- МОДАЛЬНОЕ ОКНО СОЗДАНИЯ НОВОГО ПОСТА ---
-
 class CreatePostModal(discord.ui.Modal, title="Создание оформленного поста"):
     post_title = discord.ui.TextInput(
         label="Заголовок (необязательно)",
@@ -47,12 +45,14 @@ class CreatePostModal(discord.ui.Modal, title="Создание оформлен
         self,
         target_channel: discord.TextChannel,
         color: discord.Color,
-        ping_text: str | None = None,
+        ping_everyone: bool = False,
+        ping_role: discord.Role | None = None,
     ):
         super().__init__()
         self.target_channel = target_channel
         self.color = color
-        self.ping_text = ping_text
+        self.ping_everyone = ping_everyone
+        self.ping_role = ping_role
 
     async def on_submit(self, interaction: discord.Interaction):
         embed = discord.Embed(
@@ -69,15 +69,28 @@ class CreatePostModal(discord.ui.Modal, title="Создание оформлен
         if self.footer_text.value.strip():
             embed.set_footer(text=self.footer_text.value.strip())
 
+        pings = []
+        if self.ping_everyone:
+            pings.append("@everyone")
+        if self.ping_role:
+            pings.append(self.ping_role.mention)
+        ping_text = " ".join(pings) if pings else None
+
+        allowed = discord.AllowedMentions(
+            everyone=self.ping_everyone,
+            roles=[self.ping_role] if self.ping_role else False,
+            users=False,
+        )
+
         try:
             sent_msg = await self.target_channel.send(
-                content=self.ping_text,
+                content=ping_text,
                 embed=embed,
-                allowed_mentions=discord.AllowedMentions(everyone=True, roles=True),
+                allowed_mentions=allowed,
             )
-        except discord.Forbidden:
+        except (discord.Forbidden, discord.HTTPException) as exc:
             return await interaction.response.send_message(
-                f"❌ У бота нет прав на отправку сообщений в {self.target_channel.mention}.",
+                f"❌ Не удалось отправить пост в {self.target_channel.mention}: `{exc}`",
                 ephemeral=True,
             )
 
@@ -87,8 +100,6 @@ class CreatePostModal(discord.ui.Modal, title="Создание оформлен
             ephemeral=True,
         )
 
-
-# --- МОДАЛЬНОЕ ОКНО РЕДАКТИРОВАНИЯ СУЩЕСТВУЮЩЕГО ПОСТА ---
 
 class EditPostModal(discord.ui.Modal, title="Редактирование поста бота"):
     def __init__(self, target_message: discord.Message, old_embed: discord.Embed):
@@ -136,20 +147,39 @@ class EditPostModal(discord.ui.Modal, title="Редактирование пос
             timestamp=self.old_embed.timestamp or discord.utils.utcnow(),
         )
 
+        # Сохраняем авторство, миниатюру и поля исходной карточки
+        if self.old_embed.author and self.old_embed.author.name:
+            updated_embed.set_author(
+                name=self.old_embed.author.name,
+                url=self.old_embed.author.url or None,
+                icon_url=self.old_embed.author.icon_url or None,
+            )
+        if self.old_embed.thumbnail and self.old_embed.thumbnail.url:
+            updated_embed.set_thumbnail(url=self.old_embed.thumbnail.url)
+        for field in self.old_embed.fields:
+            updated_embed.add_field(name=field.name, value=field.value, inline=field.inline)
+
         img = self.image_url.value.strip()
         if img.startswith(("http://", "https://")):
             updated_embed.set_image(url=img)
 
         if self.footer_text.value.strip():
-            updated_embed.set_footer(text=self.footer_text.value.strip())
+            updated_embed.set_footer(
+                text=self.footer_text.value.strip(),
+                icon_url=self.old_embed.footer.icon_url if self.old_embed.footer else None,
+            )
 
-        await self.target_message.edit(embed=updated_embed)
+        try:
+            await self.target_message.edit(embed=updated_embed)
+        except (discord.Forbidden, discord.HTTPException) as exc:
+            return await interaction.response.send_message(
+                f"❌ Не удалось отредактировать сообщение: `{exc}`", ephemeral=True
+            )
+
         await interaction.response.send_message(
             f"✅ Сообщение `{self.target_message.id}` успешно обновлено!", ephemeral=True
         )
 
-
-# --- ОСНОВНОЙ COG ---
 
 class AnnouncementsCog(commands.Cog):
     def __init__(self, bot: commands.Bot):
@@ -187,15 +217,10 @@ class AnnouncementsCog(commands.Cog):
         if not isinstance(target_ch, discord.TextChannel):
             return await interaction.response.send_message("❌ Выберите текстовый канал.", ephemeral=True)
 
-        pings = []
-        if ping_everyone:
-            pings.append("@everyone")
-        if ping_role:
-            pings.append(ping_role.mention)
-        ping_str = " ".join(pings) if pings else None
-
         embed_color = EMBED_COLORS.get(color, discord.Color.blurple())
-        await interaction.response.send_modal(CreatePostModal(target_ch, embed_color, ping_str))
+        await interaction.response.send_modal(
+            CreatePostModal(target_ch, embed_color, ping_everyone=ping_everyone, ping_role=ping_role)
+        )
 
     @app_commands.command(name="edit_post", description="Отредактировать существующий Embed-пост бота по ID")
     @app_commands.describe(
@@ -224,8 +249,12 @@ class AnnouncementsCog(commands.Cog):
             return await interaction.response.send_message(
                 "❌ Сообщение с таким ID не найдено в указанном канале.", ephemeral=True
             )
+        except (discord.Forbidden, discord.HTTPException) as exc:
+            return await interaction.response.send_message(
+                f"❌ Не удалось прочитать сообщение: `{exc}`", ephemeral=True
+            )
 
-        if msg.author.id != self.bot.user.id:
+        if not self.bot.user or msg.author.id != self.bot.user.id:
             return await interaction.response.send_message(
                 "❌ Бот может редактировать только свои собственные сообщения.", ephemeral=True
             )
@@ -250,9 +279,15 @@ class AnnouncementsCog(commands.Cog):
 
         target_ch = channel or interaction.channel
         if not isinstance(target_ch, discord.TextChannel):
-            return
+            return await interaction.response.send_message("❌ Выберите текстовый канал.", ephemeral=True)
 
-        await target_ch.send(text)
+        try:
+            await target_ch.send(text, allowed_mentions=discord.AllowedMentions.none())
+        except (discord.Forbidden, discord.HTTPException) as exc:
+            return await interaction.response.send_message(
+                f"❌ Не удалось отправить сообщение: `{exc}`", ephemeral=True
+            )
+
         await interaction.response.send_message(f"✅ Сообщение отправлено в {target_ch.mention}.", ephemeral=True)
 
 

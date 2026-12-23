@@ -8,6 +8,7 @@ import config
 from database import DB_PATH, next_counter
 from utils.checks import is_boss
 from cogs.permissions import resolve_role
+from datetime import timedelta
 
 # Формат:
 # key: (Название, Эмодзи, ID канала анкеты, ключ выдаваемой роли, ключ плашки-группы, ключ временной роли, ключ главы отдела, вопросы)
@@ -206,7 +207,7 @@ class RequestAccessView(discord.ui.View):
             if now < cooldown_until:
                 return await interaction.response.send_message(
                     f"❌ Повторный запрос доступа на должность **{role_title}** будет возможен "
-                    f"{discord.utils.format_dt(discord.utils.utcnow() + discord.utils.timedelta(seconds=int(cooldown_until - now)), style='R')}.",
+                    f"{discord.utils.format_dt(discord.utils.utcnow() + timedelta(seconds=int(cooldown_until - now)), style='R')}.",
                     ephemeral=True,
                 )
 

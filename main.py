@@ -1,11 +1,14 @@
 import os
+import traceback
 import asyncio
 import discord
 from discord.ext import commands
 from dotenv import load_dotenv
 from database import init_db
 
-load_dotenv()
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+COGS_DIR = os.path.join(BASE_DIR, "cogs")
+load_dotenv(os.path.join(BASE_DIR, ".env"))
 
 
 class MineWandBot(commands.Bot):
@@ -18,24 +21,35 @@ class MineWandBot(commands.Bot):
         await init_db()
         print("🗄️ База данных SQLite инициализирована.")
 
-        # 2. Загружаем все модули из папки cogs
-        if os.path.exists("./cogs"):
-            for filename in sorted(os.listdir("./cogs")):
+        # 2. Загружаем все модули из папки cogs (падение одного не валит всё ядро)
+        if os.path.isdir(COGS_DIR):
+            for filename in sorted(os.listdir(COGS_DIR)):
                 if filename.endswith(".py") and not filename.startswith("_"):
-                    await self.load_extension(f"cogs.{filename[:-3]}")
-                    print(f"📦 Загружен модуль: {filename}")
+                    ext = f"cogs.{filename[:-3]}"
+                    try:
+                        await self.load_extension(ext)
+                        print(f"📦 Загружен модуль: {filename}")
+                    except Exception:
+                        print(f"❌ Ошибка загрузки модуля {filename}:")
+                        traceback.print_exc()
 
         # 3. Синхронизируем слэш-команды
-        await self.tree.sync()
+        try:
+            synced = await self.tree.sync()
+            print(f"🔁 Синхронизировано слэш-команд: {len(synced)}")
+        except Exception:
+            print("❌ Ошибка синхронизации слэш-команд:")
+            traceback.print_exc()
 
     async def on_ready(self):
-        activity = discord.Game(name="MineWand |")
+        activity = discord.Game(name="MineWand")
         await self.change_presence(status=discord.Status.online, activity=activity)
-        print(f"✅ Ядро запущено: {self.user} (ID: {self.user.id})")
+        if self.user:
+            print(f"✅ Ядро запущено: {self.user} (ID: {self.user.id})")
 
 
 async def main():
-    token = os.getenv("DISCORD_TOKEN")
+    token = os.getenv("DISCORD_TOKEN", "").strip()
     if not token:
         print("❌ Ошибка: токен DISCORD_TOKEN не найден в .env")
         return

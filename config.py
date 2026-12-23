@@ -1,3 +1,4 @@
+from contextlib import closing
 import re
 import sqlite3
 import discord
@@ -5,9 +6,9 @@ from database import DB_PATH
 
 
 def normalize_styled_text(text: str) -> str:
-    """Убирает эмодзи и разделитель ・, оставляя чистые слова и дефисы."""
-    cleaned = re.sub(r"[^\w\s\-]", " ", text.lower(), flags=re.UNICODE)
-    return re.sub(r"\s+", "-", cleaned).strip("-_")
+    """Убирает эмодзи, подчёркивания и разделитель ・, оставляя слова и дефисы."""
+    cleaned = re.sub(r"[^\w\s\-]|_", " ", text.lower(), flags=re.UNICODE)
+    return re.sub(r"\s+", "-", cleaned).strip("-")
 
 
 # =====================================================================
@@ -77,10 +78,13 @@ BOSS_ROLE_KEYS = (
     "ROLE_STAFF_MANAGER",
 )
 
-STAFF_ROLE_KEYS = BOSS_ROLE_KEYS + (
+MOD_ROLE_KEYS = BOSS_ROLE_KEYS + (
     "ROLE_SR_MODERATOR",
     "ROLE_MODERATOR",
     "ROLE_JR_MODERATOR",
+)
+
+STAFF_ROLE_KEYS = MOD_ROLE_KEYS + (
     "ROLE_TRAINEE",
     "ROLE_TICKETS_SUPPORT",
     "ROLE_BUILDER",
@@ -143,42 +147,84 @@ CHANNEL_DEFINITIONS: dict[str, tuple[str, tuple[str, ...], tuple[str, ...]]] = {
 
 _DYNAMIC_ROLE_CACHE: dict[str, int] = {}
 _DYNAMIC_CHANNEL_CACHE: dict[str, int] = {}
+_GUILD_ROLE_CACHE: dict[int, dict[str, int]] = {}
+_GUILD_CHANNEL_CACHE: dict[int, dict[str, int]] = {}
+_CACHE_LOADED = False
+
+
+def _connect() -> sqlite3.Connection:
+    conn = sqlite3.connect(DB_PATH, timeout=5.0)
+    conn.execute("PRAGMA busy_timeout=5000")
+    return conn
 
 
 def _init_dynamic_tables() -> None:
     try:
-        with sqlite3.connect(DB_PATH) as conn:
+        with closing(_connect()) as conn, conn:
             conn.execute(
                 """
-                CREATE TABLE IF NOT EXISTS dynamic_roles (
-                    role_key TEXT PRIMARY KEY,
-                    role_id INTEGER NOT NULL
+                CREATE TABLE IF NOT EXISTS dynamic_roles_v2 (
+                    guild_id INTEGER NOT NULL,
+                    role_key TEXT NOT NULL,
+                    role_id INTEGER NOT NULL,
+                    PRIMARY KEY (guild_id, role_key)
                 )
                 """
             )
             conn.execute(
                 """
-                CREATE TABLE IF NOT EXISTS dynamic_channels (
-                    ch_key TEXT PRIMARY KEY,
-                    ch_id INTEGER NOT NULL
+                CREATE TABLE IF NOT EXISTS dynamic_channels_v2 (
+                    guild_id INTEGER NOT NULL,
+                    ch_key TEXT NOT NULL,
+                    ch_id INTEGER NOT NULL,
+                    PRIMARY KEY (guild_id, ch_key)
                 )
                 """
             )
-            conn.commit()
-    except Exception:
-        pass
+    except Exception as exc:
+        print(f"[config] Не удалось инициализировать таблицы кэша: {exc}")
 
 
 def _load_caches_from_db() -> None:
+    global _CACHE_LOADED
     _init_dynamic_tables()
+    _CACHE_LOADED = True
     try:
-        with sqlite3.connect(DB_PATH) as conn:
-            for key, r_id in conn.execute("SELECT role_key, role_id FROM dynamic_roles").fetchall():
-                _DYNAMIC_ROLE_CACHE[key] = int(r_id)
-            for key, c_id in conn.execute("SELECT ch_key, ch_id FROM dynamic_channels").fetchall():
-                _DYNAMIC_CHANNEL_CACHE[key] = int(c_id)
-    except Exception:
-        pass
+        with closing(_connect()) as conn:
+            for gid, key, r_id in conn.execute(
+                "SELECT guild_id, role_key, role_id FROM dynamic_roles_v2"
+            ).fetchall():
+                gid_int, rid_int = int(gid), int(r_id)
+                _GUILD_ROLE_CACHE.setdefault(gid_int, {})[key] = rid_int
+                _DYNAMIC_ROLE_CACHE[key] = rid_int
+
+            for gid, key, c_id in conn.execute(
+                "SELECT guild_id, ch_key, ch_id FROM dynamic_channels_v2"
+            ).fetchall():
+                gid_int, cid_int = int(gid), int(c_id)
+                _GUILD_CHANNEL_CACHE.setdefault(gid_int, {})[key] = cid_int
+                _DYNAMIC_CHANNEL_CACHE[key] = cid_int
+
+            # Мягкий подхват старых таблиц без guild_id (если v2 пуста)
+            if not _DYNAMIC_ROLE_CACHE:
+                tables = {
+                    row[0]
+                    for row in conn.execute(
+                        "SELECT name FROM sqlite_master WHERE type='table'"
+                    ).fetchall()
+                }
+                if "dynamic_roles" in tables:
+                    for key, r_id in conn.execute(
+                        "SELECT role_key, role_id FROM dynamic_roles"
+                    ).fetchall():
+                        _DYNAMIC_ROLE_CACHE[key] = int(r_id)
+                if "dynamic_channels" in tables:
+                    for key, c_id in conn.execute(
+                        "SELECT ch_key, ch_id FROM dynamic_channels"
+                    ).fetchall():
+                        _DYNAMIC_CHANNEL_CACHE[key] = int(c_id)
+    except Exception as exc:
+        print(f"[config] Ошибка загрузки динамического кэша из БД: {exc}")
 
 
 def sync_guild_roles(guild: discord.Guild) -> dict[str, int]:
@@ -189,20 +235,20 @@ def sync_guild_roles(guild: discord.Guild) -> dict[str, int]:
         role = discord.utils.get(guild.roles, name=expected_name)
         if role:
             found[key] = role.id
-            _DYNAMIC_ROLE_CACHE[key] = role.id
-        else:
-            _DYNAMIC_ROLE_CACHE.pop(key, None)
+
+    _GUILD_ROLE_CACHE[guild.id] = dict(found)
+    _DYNAMIC_ROLE_CACHE.clear()
+    _DYNAMIC_ROLE_CACHE.update(found)
 
     try:
-        with sqlite3.connect(DB_PATH) as conn:
-            conn.execute("DELETE FROM dynamic_roles")
+        with closing(_connect()) as conn, conn:
+            conn.execute("DELETE FROM dynamic_roles_v2 WHERE guild_id = ?", (guild.id,))
             conn.executemany(
-                "INSERT INTO dynamic_roles (role_key, role_id) VALUES (?, ?)",
-                list(found.items()),
+                "INSERT INTO dynamic_roles_v2 (guild_id, role_key, role_id) VALUES (?, ?, ?)",
+                [(guild.id, k, v) for k, v in found.items()],
             )
-            conn.commit()
-    except Exception:
-        pass
+    except Exception as exc:
+        print(f"[config] Ошибка сохранения ролей гильдии {guild.id}: {exc}")
 
     return found
 
@@ -246,38 +292,41 @@ def sync_guild_channels(guild: discord.Guild) -> dict[str, int]:
 
         if matched_id:
             found[key] = matched_id
-            _DYNAMIC_CHANNEL_CACHE[key] = matched_id
-        else:
-            _DYNAMIC_CHANNEL_CACHE.pop(key, None)
 
     if "CH_FORM_TECH_ADMIN" not in found and "CH_FORM_CODER" in found:
         found["CH_FORM_TECH_ADMIN"] = found["CH_FORM_CODER"]
-        _DYNAMIC_CHANNEL_CACHE["CH_FORM_TECH_ADMIN"] = found["CH_FORM_CODER"]
+
+    _GUILD_CHANNEL_CACHE[guild.id] = dict(found)
+    _DYNAMIC_CHANNEL_CACHE.clear()
+    _DYNAMIC_CHANNEL_CACHE.update(found)
 
     try:
-        with sqlite3.connect(DB_PATH) as conn:
-            conn.execute("DELETE FROM dynamic_channels")
+        with closing(_connect()) as conn, conn:
+            conn.execute("DELETE FROM dynamic_channels_v2 WHERE guild_id = ?", (guild.id,))
             conn.executemany(
-                "INSERT INTO dynamic_channels (ch_key, ch_id) VALUES (?, ?)",
-                list(found.items()),
+                "INSERT INTO dynamic_channels_v2 (guild_id, ch_key, ch_id) VALUES (?, ?, ?)",
+                [(guild.id, k, v) for k, v in found.items()],
             )
-            conn.commit()
-    except Exception:
-        pass
+    except Exception as exc:
+        print(f"[config] Ошибка сохранения каналов гильдии {guild.id}: {exc}")
 
     return found
 
 
-def get_role_id(key: str) -> int:
+def get_role_id(key: str, guild_id: int | None = None) -> int:
     real_key = ROLE_ALIASES.get(key, key)
-    if not _DYNAMIC_ROLE_CACHE:
+    if not _CACHE_LOADED:
         _load_caches_from_db()
+    if guild_id is not None and guild_id in _GUILD_ROLE_CACHE:
+        return _GUILD_ROLE_CACHE[guild_id].get(real_key, 0)
     return _DYNAMIC_ROLE_CACHE.get(real_key, 0)
 
 
-def get_channel_id(key: str) -> int:
-    if not _DYNAMIC_CHANNEL_CACHE:
+def get_channel_id(key: str, guild_id: int | None = None) -> int:
+    if not _CACHE_LOADED:
         _load_caches_from_db()
+    if guild_id is not None and guild_id in _GUILD_CHANNEL_CACHE:
+        return _GUILD_CHANNEL_CACHE[guild_id].get(key, 0)
     return _DYNAMIC_CHANNEL_CACHE.get(key, 0)
 
 
@@ -290,6 +339,9 @@ def __getattr__(name: str):
 
     if name == "BOSS_ROLES":
         return [rid for k in BOSS_ROLE_KEYS if (rid := get_role_id(k)) != 0]
+
+    if name == "MOD_ROLES":
+        return [rid for k in MOD_ROLE_KEYS if (rid := get_role_id(k)) != 0]
 
     if name == "STAFF_ROLES":
         return [rid for k in STAFF_ROLE_KEYS if (rid := get_role_id(k)) != 0]

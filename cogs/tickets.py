@@ -2,10 +2,10 @@ import io
 import asyncio
 import discord
 from discord.ext import commands
-import config
 from database import next_counter
 from utils.checks import is_boss
 from cogs.permissions import resolve_role
+from utils.settings import settings
 
 
 TICKET_TOPICS = {
@@ -103,7 +103,7 @@ class TicketCreateModal(discord.ui.Modal, title="Создание обращен
                     attach_files=True,
                 )
 
-        tickets_ch = guild.get_channel(getattr(config, "CH_TICKETS", 0))
+        tickets_ch = settings.resolve_channel(guild, "CH_TICKETS")
         category = tickets_ch.category if isinstance(tickets_ch, discord.TextChannel) else None
 
         channel = await guild.create_text_channel(
@@ -212,7 +212,7 @@ class TicketCloseButton(
                 read_message_history=True,
             )
 
-        archive_cat = guild.get_channel(getattr(config, "CH_TICKET_ARCHIVE", 0))
+        archive_cat = settings.resolve_category(guild, "CH_TICKET_ARCHIVE")
         new_name = channel.name.replace("ticket-", "closed-")
         try:
             await channel.edit(
@@ -283,7 +283,7 @@ class TicketDeleteButton(
         transcript_bytes = io.BytesIO("\n".join(lines).encode("utf-8"))
         transcript_file = discord.File(transcript_bytes, filename=f"{channel.name}.txt")
 
-        logs_ch = guild.get_channel(getattr(config, "CH_LOGS", 0))
+        logs_ch = settings.resolve_channel(guild, "CH_LOGS")
         if isinstance(logs_ch, discord.TextChannel):
             try:
                 await logs_ch.send(

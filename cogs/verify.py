@@ -1,23 +1,17 @@
 import time
 import discord
 from discord.ext import commands
-import config
 from utils.checks import is_boss
+from utils.settings import settings
 
 
 def _get_role(guild: discord.Guild, key: str) -> discord.Role | None:
-    role_id = config.get_role_id(key, guild.id)
-    if role_id:
-        role = guild.get_role(role_id)
-        if role:
-            return role
-    name = config.ROLE_DEFINITIONS.get(key)
-    return discord.utils.get(guild.roles, name=name) if name else None
+    return settings.resolve_role(guild, key)
 
 
 def _fmt_ch(guild: discord.Guild, key: str, fallback: str) -> str:
-    cid = config.get_channel_id(key, guild.id)
-    return f"<#{cid}>" if cid else fallback
+    channel = settings.resolve_channel(guild, key)
+    return channel.mention if channel else fallback
 
 
 class VerifyView(discord.ui.View):
@@ -31,10 +25,7 @@ class VerifyView(discord.ui.View):
             self.cooldowns.pop(uid, None)
 
     async def _send_log(self, guild: discord.Guild, embed: discord.Embed):
-        log_id = config.get_channel_id("CH_LOGS", guild.id)
-        if not log_id:
-            return
-        log_channel = guild.get_channel(log_id)
+        log_channel = settings.resolve_channel(guild, "CH_LOGS")
         if isinstance(log_channel, discord.TextChannel):
             try:
                 await log_channel.send(embed=embed)

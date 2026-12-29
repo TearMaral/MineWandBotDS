@@ -1,7 +1,7 @@
 import aiosqlite
 import discord
 from discord.ext import commands
-import config
+from utils.settings import settings
 from database import DB_PATH
 from utils.checks import is_boss
 from cogs.permissions import resolve_role
@@ -429,8 +429,9 @@ class VoiceCog(commands.Cog):
         after: discord.VoiceState,
     ):
         # 1. Игрок зашёл в Creator Channel -> создаём комнату
-        if after.channel and after.channel.id == config.VC_CREATOR:
-            category = self.bot.get_channel(config.CAT_VOICE)
+        creator_channel = settings.resolve_channel(member.guild, "VC_CREATOR")
+        if after.channel and creator_channel and after.channel.id == creator_channel.id:
+            category = settings.resolve_category(member.guild, "CAT_VOICE")
             overwrites = {
                 member: discord.PermissionOverwrite(
                     manage_channels=True,
@@ -492,10 +493,12 @@ class VoiceCog(commands.Cog):
         if not isinstance(ctx.author, discord.Member) or not is_boss(ctx.author):
             return await ctx.send("❌ Недостаточно прав.", delete_after=5)
 
+        creator_channel = settings.resolve_channel(ctx.guild, "VC_CREATOR") if ctx.guild else None
+        creator_mention = creator_channel.mention if creator_channel else "не настроен"
         embed = discord.Embed(
             title="🎙️ Интерактивная доска управления голосовым каналом",
             description=(
-                f"Чтобы создать собственную комнату, зайдите в <#{config.VC_CREATOR}>.\n"
+                f"Чтобы создать собственную комнату, зайдите в {creator_mention}.\n"
                 "Находясь внутри своей комнаты, используйте кнопки ниже:\n\n"
                 "**Настройка комнаты:**\n"
                 "✏️ **Название** — изменить имя комнаты\n"

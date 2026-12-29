@@ -4,7 +4,7 @@ import hashlib
 from aiohttp import web
 import discord
 from discord.ext import commands
-import config
+from utils.settings import settings
 
 
 class GitHubFeedCog(commands.Cog):
@@ -56,11 +56,10 @@ class GitHubFeedCog(commands.Cog):
         return hmac.compare_digest(expected, signature_header)
 
     def _get_target_channel(self) -> discord.TextChannel | None:
-        channel_id = getattr(config, "CH_GITHUB_FEED", 0) or getattr(config, "CH_CHAT_ADMINS", 0)
-        if not channel_id:
-            return None
         for guild in self.bot.guilds:
-            ch = guild.get_channel(channel_id)
+            ch = settings.resolve_channel(guild, "CH_GITHUB_FEED")
+            if not isinstance(ch, discord.TextChannel):
+                ch = settings.resolve_channel(guild, "CH_CHAT_ADMINS")
             if isinstance(ch, discord.TextChannel):
                 return ch
         return None

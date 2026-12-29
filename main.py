@@ -20,6 +20,10 @@ class MineWandBot(commands.Bot):
         # 1. Инициализируем базу данных SQLite
         await init_db()
         print("🗄️ База данных SQLite инициализирована.")
+        from utils.settings import settings
+
+        await settings.init()
+        print("⚙️ Настройки серверов SQLite загружены.")
 
         # 2. Загружаем все модули из папки cogs (падение одного не валит всё ядро)
         if os.path.isdir(COGS_DIR):

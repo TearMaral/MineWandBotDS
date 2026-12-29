@@ -1,6 +1,7 @@
 import os
 import discord
 import config
+from utils.settings import settings
 
 
 def _load_bot_owners() -> set[int]:
@@ -16,29 +17,17 @@ def _load_bot_owners() -> set[int]:
 # ID владельцев берутся из переменной BOT_OWNERS в .env (через запятую)
 BOT_OWNERS: set[int] = _load_bot_owners()
 
-BOSS_ROLE_NAMES = {
-    "👑 Owner",
-    "Project Lead Admin",
-    "Discord Lead Admin",
-    "Lead Tech Admin",
-    "Curator",
-    "Discord Admin",
-    "Tech Admin",
-    "Staff Manager",
-}
-
-MOD_ROLE_NAMES = BOSS_ROLE_NAMES | {
-    "Sr. Moderator",
-    "Moderator",
-    "Jr. Moderator",
-}
-
-STAFF_ROLE_NAMES = MOD_ROLE_NAMES | {
-    "Trainee",
-    "Ticket Support",
-    "Builder",
-    "Tester",
-}
+def _has_role_key(member: discord.Member, role_keys: tuple[str, ...]) -> bool:
+    member_role_ids = {role.id for role in member.roles}
+    for key in role_keys:
+        role = settings.resolve_role(member.guild, key)
+        if role and role.id in member_role_ids:
+            return True
+        if not settings.has_override(member.guild.id, key):
+            default_name = config.ROLE_DEFINITIONS.get(key)
+            if default_name and any(role.name == default_name for role in member.roles):
+                return True
+    return False
 
 
 def is_boss(member: discord.abc.User | discord.Member) -> bool:
@@ -51,8 +40,7 @@ def is_boss(member: discord.abc.User | discord.Member) -> bool:
         return True
     if member.guild_permissions.administrator:
         return True
-    boss_ids = set(getattr(config, "BOSS_ROLES", []))
-    return any(role.id in boss_ids or role.name in BOSS_ROLE_NAMES for role in member.roles)
+    return _has_role_key(member, config.BOSS_ROLE_KEYS)
 
 
 def is_moderator(member: discord.abc.User | discord.Member) -> bool:
@@ -61,8 +49,7 @@ def is_moderator(member: discord.abc.User | discord.Member) -> bool:
         return False
     if is_boss(member):
         return True
-    mod_ids = set(getattr(config, "MOD_ROLES", []))
-    return any(role.id in mod_ids or role.name in MOD_ROLE_NAMES for role in member.roles)
+    return _has_role_key(member, config.MOD_ROLE_KEYS)
 
 
 def is_staff(member: discord.abc.User | discord.Member) -> bool:
@@ -71,5 +58,4 @@ def is_staff(member: discord.abc.User | discord.Member) -> bool:
         return False
     if is_boss(member):
         return True
-    staff_ids = set(getattr(config, "STAFF_ROLES", []))
-    return any(role.id in staff_ids or role.name in STAFF_ROLE_NAMES for role in member.roles)
+    return _has_role_key(member, config.STAFF_ROLE_KEYS)

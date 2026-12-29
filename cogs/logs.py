@@ -1,7 +1,7 @@
 import asyncio
 import discord
 from discord.ext import commands
-import config
+from utils.settings import settings
 
 
 class LogsCog(commands.Cog):
@@ -11,8 +11,12 @@ class LogsCog(commands.Cog):
     def _get_log_channel(self, guild: discord.Guild | None) -> discord.TextChannel | None:
         if not guild:
             return None
-        channel = guild.get_channel(config.CH_LOGS)
+        channel = settings.resolve_channel(guild, "CH_LOGS")
         return channel if isinstance(channel, discord.TextChannel) else None
+
+    def _is_log_channel(self, guild: discord.Guild, channel_id: int) -> bool:
+        channel = settings.resolve_channel(guild, "CH_LOGS")
+        return channel is not None and channel.id == channel_id
 
     async def _find_audit_executor(
         self,
@@ -38,7 +42,7 @@ class LogsCog(commands.Cog):
     async def on_message_delete(self, message: discord.Message):
         if not message.guild or message.author.bot:
             return
-        if message.channel.id == config.CH_LOGS:
+        if self._is_log_channel(message.guild, message.channel.id):
             return
         if message.content and message.content.startswith(
             ("!верификация", "!войспанель", "!тикеты", "!анкеты", "!задачи", "!reload", "!sync", "!cogs")
@@ -77,7 +81,7 @@ class LogsCog(commands.Cog):
             return
         guild = messages[0].guild
         channel = messages[0].channel
-        if not guild or channel.id == config.CH_LOGS:
+        if not guild or self._is_log_channel(guild, channel.id):
             return
 
         log_ch = self._get_log_channel(guild)
@@ -103,7 +107,7 @@ class LogsCog(commands.Cog):
     async def on_message_edit(self, before: discord.Message, after: discord.Message):
         if not before.guild or before.author.bot:
             return
-        if before.channel.id == config.CH_LOGS:
+        if self._is_log_channel(before.guild, before.channel.id):
             return
         if before.content == after.content:
             return
@@ -304,7 +308,8 @@ class LogsCog(commands.Cog):
     @commands.Cog.listener()
     async def on_guild_channel_create(self, channel: discord.abc.GuildChannel):
         # Игнорируем автосоздаваемые приватные голосовые комнаты
-        if isinstance(channel, discord.VoiceChannel) and channel.category_id == config.CAT_VOICE:
+        voice_category = settings.resolve_category(channel.guild, "CAT_VOICE")
+        if isinstance(channel, discord.VoiceChannel) and voice_category and channel.category_id == voice_category.id:
             return
 
         log_ch = self._get_log_channel(channel.guild)
@@ -327,7 +332,8 @@ class LogsCog(commands.Cog):
 
     @commands.Cog.listener()
     async def on_guild_channel_delete(self, channel: discord.abc.GuildChannel):
-        if isinstance(channel, discord.VoiceChannel) and channel.category_id == config.CAT_VOICE:
+        voice_category = settings.resolve_category(channel.guild, "CAT_VOICE")
+        if isinstance(channel, discord.VoiceChannel) and voice_category and channel.category_id == voice_category.id:
             return
 
         log_ch = self._get_log_channel(channel.guild)

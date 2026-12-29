@@ -7,6 +7,7 @@ from discord.ext import commands
 import config
 from utils import checks
 from utils.checks import is_boss
+from utils.settings import settings
 
 
 class CoreCog(commands.Cog):
@@ -17,10 +18,7 @@ class CoreCog(commands.Cog):
     async def _send_sys_log(self, guild: discord.Guild | None, title: str, description: str, color: discord.Color):
         if not guild:
             return
-        logs_id = getattr(config, "CH_LOGS", 0)
-        if not logs_id:
-            return
-        log_ch = guild.get_channel(logs_id)
+        log_ch = settings.resolve_channel(guild, "CH_LOGS")
         if isinstance(log_ch, discord.TextChannel):
             try:
                 embed = discord.Embed(

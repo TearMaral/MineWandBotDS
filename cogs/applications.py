@@ -4,19 +4,19 @@ import aiosqlite
 import discord
 from discord import app_commands
 from discord.ext import commands, tasks
-import config
 from database import DB_PATH, next_counter
 from utils.checks import is_boss
 from cogs.permissions import resolve_role
+from utils.settings import settings
 from datetime import timedelta
 
 # Формат:
-# key: (Название, Эмодзи, ID канала анкеты, ключ выдаваемой роли, ключ плашки-группы, ключ временной роли, ключ главы отдела, вопросы)
+# key: (Название, Эмодзи, ключ канала анкеты, ключ выдаваемой роли, ключ группы, ключ временной роли, ключ главы, вопросы)
 FORMS_CONFIG = {
     "moderator": (
         "Модератор",
         "🛡️",
-        config.CH_FORM_MOD,
+        "CH_FORM_MOD",
         "ROLE_MODERATOR",
         "ROLE_STAFF_GROUP",
         "ROLE_APPLY_MOD",
@@ -34,7 +34,7 @@ FORMS_CONFIG = {
     "builder": (
         "Билдер",
         "🏗️",
-        config.CH_FORM_BUILDER,
+        "CH_FORM_BUILDER",
         "ROLE_BUILDER",
         "ROLE_STAFF_GROUP",
         "ROLE_APPLY_BUILDER",
@@ -53,7 +53,7 @@ FORMS_CONFIG = {
     "tester": (
         "Тестер",
         "🧪",
-        config.CH_FORM_TESTER,
+        "CH_FORM_TESTER",
         "ROLE_TESTER",
         "ROLE_STAFF_GROUP",
         "ROLE_APPLY_TESTER",
@@ -70,7 +70,7 @@ FORMS_CONFIG = {
     "coder": (
         "Разработчик",
         "💻",
-        config.CH_FORM_CODER,
+        "CH_FORM_CODER",
         "ROLE_TECH_ADMIN",
         "ROLE_ADMIN_GROUP",
         "ROLE_APPLY_CODER",
@@ -87,7 +87,7 @@ FORMS_CONFIG = {
     "techadmin": (
         "Тех. Админ",
         "⚙️",
-        config.CH_FORM_TECH_ADMIN,
+        "CH_FORM_TECH_ADMIN",
         "ROLE_TECH_ADMIN",
         "ROLE_ADMIN_GROUP",
         "ROLE_APPLY_TECH_ADMIN",
@@ -131,13 +131,10 @@ def get_reviewer_error_text(guild: discord.Guild, role_key: str) -> str:
 
 
 async def send_app_log(guild: discord.Guild, embed: discord.Embed):
-    logs_id = getattr(config, "CH_LOGS", 0)
-    if not logs_id:
-        return
-    ch = guild.get_channel(logs_id)
-    if isinstance(ch, discord.TextChannel):
+    channel = settings.resolve_channel(guild, "CH_LOGS")
+    if isinstance(channel, discord.TextChannel):
         try:
-            await ch.send(embed=embed)
+            await channel.send(embed=embed)
         except discord.Forbidden:
             pass
 
@@ -172,13 +169,20 @@ class RequestAccessView(discord.ui.View):
             return
 
         cog: ApplicationsCog | None = interaction.client.get_cog("ApplicationsCog")  # type: ignore
-        if cog and not await cog.is_form_enabled(role_key):
+        if cog and not await cog.is_form_enabled(role_key, guild.id):
             return await interaction.response.send_message(
                 f"🔒 Набор на должность **{FORMS_CONFIG[role_key][0]}** сейчас временно закрыт.",
                 ephemeral=True,
             )
 
-        role_title, _, form_channel_id, target_key, _, apply_key, _, _ = FORMS_CONFIG[role_key]
+        role_title, _, form_channel_key, target_key, _, apply_key, _, _ = FORMS_CONFIG[role_key]
+        form_channel = settings.resolve_channel(guild, form_channel_key)
+        if not isinstance(form_channel, discord.TextChannel):
+            return await interaction.response.send_message(
+                f"❌ Канал анкеты «{role_title}» не настроен. Обратитесь к администрации.",
+                ephemeral=True,
+            )
+        form_channel_id = form_channel.id
 
         target_role = resolve_role(guild, target_key)
         if target_role and target_role in member.roles:
@@ -457,12 +461,15 @@ class AppAcceptButton(
                 pass
 
         try:
+            regulations_channel = settings.resolve_channel(guild, "CH_REGULATIONS")
+            handbook_channel = settings.resolve_channel(guild, "CH_HANDBOOK")
             await candidate.send(
                 embed=discord.Embed(
                     title=f"🎉 Ваша заявка на должность «{role_title}» одобрена!",
                     description=(
                         f"**Принял:** {interaction.user.mention}\n"
-                        f"Ознакомьтесь с <#{config.CH_REGULATIONS}> и <#{config.CH_HANDBOOK}>."
+                        f"Ознакомьтесь с {regulations_channel.mention if regulations_channel else 'регламентом'} "
+                        f"и {handbook_channel.mention if handbook_channel else 'справочником'}."
                     ),
                     color=discord.Color.green(),
                 )
@@ -601,46 +608,19 @@ class ApplicationsCog(commands.Cog):
                 except discord.Forbidden:
                     pass
 
-    async def _ensure_settings_table(self):
-        async with aiosqlite.connect(DB_PATH) as db:
-            await db.execute(
-                """
-                CREATE TABLE IF NOT EXISTS form_settings (
-                    role_key TEXT PRIMARY KEY,
-                    enabled INTEGER NOT NULL DEFAULT 1
-                )
-                """
-            )
-            await db.commit()
+    async def get_enabled_map(self, guild_id: int) -> dict[str, bool]:
+        await settings.migrate_legacy_form_settings(guild_id)
+        return {
+            key: settings.get_bool(guild_id, f"FORM_ENABLED:{key}", True)
+            for key in FORMS_CONFIG
+        }
 
-    async def get_enabled_map(self) -> dict[str, bool]:
-        await self._ensure_settings_table()
-        default_cfg = getattr(config, "ENABLED_FORMS", {})
-        result = {k: bool(default_cfg.get(k, True)) for k in FORMS_CONFIG}
-
-        async with aiosqlite.connect(DB_PATH) as db:
-            async with db.execute("SELECT role_key, enabled FROM form_settings") as cursor:
-                rows = await cursor.fetchall()
-                for role_key, enabled in rows:
-                    if role_key in result:
-                        result[role_key] = bool(enabled)
-        return result
-
-    async def is_form_enabled(self, role_key: str) -> bool:
-        enabled_map = await self.get_enabled_map()
+    async def is_form_enabled(self, role_key: str, guild_id: int) -> bool:
+        enabled_map = await self.get_enabled_map(guild_id)
         return enabled_map.get(role_key, True)
 
-    async def set_form_enabled(self, role_key: str, enabled: bool):
-        await self._ensure_settings_table()
-        async with aiosqlite.connect(DB_PATH) as db:
-            await db.execute(
-                """
-                INSERT INTO form_settings (role_key, enabled) VALUES (?, ?)
-                ON CONFLICT(role_key) DO UPDATE SET enabled = excluded.enabled
-                """,
-                (role_key, 1 if enabled else 0),
-            )
-            await db.commit()
+    async def set_form_enabled(self, guild_id: int, role_key: str, enabled: bool):
+        await settings.set(guild_id, f"FORM_ENABLED:{role_key}", enabled)
 
     def build_main_panel_embed(self, enabled_map: dict[str, bool]) -> discord.Embed:
         lines = [
@@ -709,7 +689,7 @@ class ApplicationsCog(commands.Cog):
         if not guild or not isinstance(member, discord.Member) or role_key not in FORMS_CONFIG:
             return
 
-        if not await self.is_form_enabled(role_key):
+        if not await self.is_form_enabled(role_key, guild.id):
             return await interaction.response.send_message(
                 f"🔒 Набор на должность **{FORMS_CONFIG[role_key][0]}** сейчас закрыт.",
                 ephemeral=True,
@@ -788,7 +768,7 @@ class ApplicationsCog(commands.Cog):
                 )
                 await db.commit()
 
-            review_channel = guild.get_channel(config.CH_APP_REVIEW)
+            review_channel = settings.resolve_channel(guild, "CH_APP_REVIEW")
             if not isinstance(review_channel, discord.TextChannel):
                 await dm.send("⚠️ Канал проверки заявок временно недоступен. Обратитесь к администрации.")
                 return
@@ -858,20 +838,26 @@ class ApplicationsCog(commands.Cog):
                 ephemeral=True,
             )
 
-        enabled_map = await self.get_enabled_map()
+        enabled_map = await self.get_enabled_map(interaction.guild.id)
 
-        main_ch = interaction.guild.get_channel(config.CH_APPLICATIONS)
-        if isinstance(main_ch, discord.TextChannel):
-            await main_ch.send(
-                embed=self.build_main_panel_embed(enabled_map),
-                view=RequestAccessView(enabled_map),
+        main_ch = settings.resolve_channel(interaction.guild, "CH_APPLICATIONS")
+        if not isinstance(main_ch, discord.TextChannel):
+            return await interaction.response.send_message(
+                "❌ Не найден текстовый канал главной панели набора (`CH_APPLICATIONS`).",
+                ephemeral=True,
             )
+        await main_ch.send(
+            embed=self.build_main_panel_embed(enabled_map),
+            view=RequestAccessView(enabled_map),
+        )
 
         channel_roles: dict[int, list[str]] = {}
-        for role_key, (_, _, form_ch_id, _, _, _, _, _) in FORMS_CONFIG.items():
-            if not form_ch_id or not enabled_map.get(role_key, True):
+        for role_key, (_, _, form_channel_key, _, _, _, _, _) in FORMS_CONFIG.items():
+            if not enabled_map.get(role_key, True):
                 continue
-            channel_roles.setdefault(form_ch_id, []).append(role_key)
+            form_channel = settings.resolve_channel(interaction.guild, form_channel_key)
+            if isinstance(form_channel, discord.TextChannel):
+                channel_roles.setdefault(form_channel.id, []).append(role_key)
 
         for form_ch_id, keys in channel_roles.items():
             form_ch = interaction.guild.get_channel(form_ch_id)
@@ -928,11 +914,11 @@ class ApplicationsCog(commands.Cog):
             )
 
         is_open = state.value == "on"
-        await self.set_form_enabled(role_key.value, is_open)
-        enabled_map = await self.get_enabled_map()
+        await self.set_form_enabled(interaction.guild.id, role_key.value, is_open)
+        enabled_map = await self.get_enabled_map(interaction.guild.id)
 
         updated_panel = False
-        main_ch = interaction.guild.get_channel(config.CH_APPLICATIONS)
+        main_ch = settings.resolve_channel(interaction.guild, "CH_APPLICATIONS")
         if isinstance(main_ch, discord.TextChannel) and self.bot.user:
             async for msg in main_ch.history(limit=10):
                 if msg.author.id == self.bot.user.id and msg.embeds:
@@ -948,7 +934,7 @@ class ApplicationsCog(commands.Cog):
 
         status_word = "открыт 🟢" if is_open else "закрыт 🔴"
         panel_note = (
-            f"Главная панель в <#{config.CH_APPLICATIONS}> обновлена автоматически."
+            f"Главная панель в {main_ch.mention} обновлена автоматически."
             if updated_panel
             else "Обновите панель через `/setup_applications`."
         )

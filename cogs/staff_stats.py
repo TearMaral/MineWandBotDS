@@ -7,6 +7,7 @@ from discord.ext import commands, tasks
 import config
 from database import DB_PATH
 from utils.checks import is_boss, is_staff
+from utils.settings import settings
 
 # Часовой пояс отчёта (UTC+3 / МСК; при необходимости можно сменить)
 REPORT_TZ = timezone(timedelta(hours=3))
@@ -126,10 +127,11 @@ class StaffStatsCog(commands.Cog):
 
         target = member or interaction.user
         metrics = await self._get_member_metrics(target.id)
+        staff_role_ids = set(settings.get_role_ids(target.guild, config.STAFF_ROLE_KEYS))
 
         staff_roles = [
             r.mention for r in reversed(target.roles)
-            if r.id in config.STAFF_ROLES
+            if r.id in staff_role_ids
         ]
         roles_str = ", ".join(staff_roles) if staff_roles else "Не в списке должностей"
 
@@ -204,7 +206,7 @@ class StaffStatsCog(commands.Cog):
             return
 
         for guild in self.bot.guilds:
-            admin_ch = guild.get_channel(config.CH_CHAT_ADMINS)
+            admin_ch = settings.resolve_channel(guild, "CH_CHAT_ADMINS")
             if not isinstance(admin_ch, discord.TextChannel):
                 continue
 

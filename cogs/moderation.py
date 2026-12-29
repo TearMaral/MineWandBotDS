@@ -175,7 +175,11 @@ class ModerationCog(commands.Cog):
     @app_commands.command(name="unwarn", description="Снять предупреждение по его ID")
     @app_commands.describe(warn_id="Номер предупреждения (например: 1)")
     async def unwarn_cmd(self, interaction: discord.Interaction, warn_id: int):
-        if not interaction.guild or not isinstance(interaction.user, discord.Member) or not is_staff(interaction.user):
+        if (
+            not interaction.guild
+            or not isinstance(interaction.user, discord.Member)
+            or not is_moderator(interaction.user)
+        ):
             return await interaction.response.send_message("❌ Доступно только модерации.", ephemeral=True)
 
         async with aiosqlite.connect(DB_PATH) as db:

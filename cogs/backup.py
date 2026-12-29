@@ -1,17 +1,20 @@
 import asyncio
 import datetime
 import json
+import logging
 import os
 import sqlite3
 import tempfile
 import time
 import zipfile
 import discord
-from discord.ext import commands
+from discord.ext import commands, tasks
 import config
 from database import BASE_DIR, DB_PATH
+from utils.db_backups import create_database_backup
 from utils.checks import BOT_OWNERS
 
+logger = logging.getLogger(__name__)
 BACKUPS_DIR = os.path.join(BASE_DIR, "backups")
 MAX_BACKUPS = 10
 MAX_DISCORD_FILE_BYTES = 8 * 1024 * 1024  # 8 МБ — безопасный лимит загрузки в Discord
@@ -825,6 +828,34 @@ class ConfirmRestoreView(discord.ui.View):
 class BackupCog(commands.Cog):
     def __init__(self, bot: commands.Bot):
         self.bot = bot
+        try:
+            self.auto_backup_retention = int(os.getenv("AUTO_DB_BACKUP_RETENTION_COUNT", "30"))
+        except ValueError as exc:
+            raise ValueError("AUTO_DB_BACKUP_RETENTION_COUNT must be a positive integer") from exc
+        if self.auto_backup_retention < 1:
+            raise ValueError("AUTO_DB_BACKUP_RETENTION_COUNT must be a positive integer")
+        self.automatic_database_backup.start()
+
+    def cog_unload(self):
+        self.automatic_database_backup.cancel()
+
+    @tasks.loop(hours=24)
+    async def automatic_database_backup(self):
+        try:
+            backup_path = await asyncio.to_thread(
+                create_database_backup,
+                DB_PATH,
+                BACKUPS_DIR,
+                self.auto_backup_retention,
+            )
+            if backup_path:
+                logger.info("Automatic SQLite backup created: %s", backup_path.name)
+        except Exception:
+            logger.exception("Automatic SQLite backup failed")
+
+    @automatic_database_backup.before_loop
+    async def wait_for_bot_ready(self):
+        await self.bot.wait_until_ready()
 
     @commands.command(name="backup", aliases=["бэкап", "бекап"])
     async def backup_cmd(self, ctx: commands.Context):

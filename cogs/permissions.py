@@ -189,24 +189,40 @@ class SetupStyledChannelsView(discord.ui.View):
         self.cog = cog
         self.author_id = author_id
 
-    @discord.ui.button(label="Создать категории и каналы с разделителем ・", emoji="✨", style=discord.ButtonStyle.success)
-    async def confirm(self, interaction: discord.Interaction, button: discord.ui.Button):
+    async def _guard(self, interaction: discord.Interaction) -> bool:
         if interaction.user.id != self.author_id:
-            return await interaction.response.send_message("❌ Подтвердить может только инициатор команды.", ephemeral=True)
+            await interaction.response.send_message(
+                "❌ Подтвердить может только инициатор команды.",
+                ephemeral=True,
+            )
+            return False
+        return True
 
+    async def _apply_structure(self, interaction: discord.Interaction, delete_extra: bool):
+        if not await self._guard(interaction):
+            return
         guild = interaction.guild
         if not guild:
             return
 
         await interaction.response.edit_message(
-            content="⏳ Создаю категории и каналы и настраиваю права...",
+            content=(
+                "⏳ Разворачиваю структуру сервера и настраиваю права"
+                + (" (лишние категории и каналы будут удалены)..." if delete_extra else "...")
+            ),
             embed=None,
             view=None,
         )
 
-        created_cats = 0
-        created_chs = 0
+        created_cats = updated_cats = 0
+        created_chs = updated_chs = 0
+        deleted_cats = deleted_chs = 0
+        kept_current_note = ""
+        delete_skipped: list[str] = []
         has_community = "COMMUNITY" in guild.features
+
+        kept_cat_ids: set[int] = set()
+        kept_ch_ids: set[int] = set()
 
         for cat_name, channels_list in STYLED_SERVER_STRUCTURE:
             profile = detect_profile_by_category(cat_name)
@@ -228,8 +244,10 @@ class SetupStyledChannelsView(discord.ui.View):
             else:
                 try:
                     await category.edit(name=cat_name, overwrites=cat_overwrites)
+                    updated_cats += 1
                 except discord.Forbidden:
                     pass
+            kept_cat_ids.add(category.id)
 
             for ch_kind, ch_name in channels_list:
                 ch_overwrites = self.cog.build_overwrites(guild, profile, channel_name=ch_name, is_category=False)
@@ -239,37 +257,50 @@ class SetupStyledChannelsView(discord.ui.View):
                     (ch for ch in category.channels if normalize_styled_text(ch.name) == norm_target_ch),
                     None,
                 )
+                if not existing:
+                    existing = next(
+                        (
+                            ch for ch in guild.channels
+                            if not isinstance(ch, discord.CategoryChannel)
+                            and ch.id not in kept_ch_ids
+                            and normalize_styled_text(ch.name) == norm_target_ch
+                        ),
+                        None,
+                    )
+
                 if existing:
                     try:
-                        await existing.edit(name=ch_name, overwrites=ch_overwrites)
+                        await existing.edit(name=ch_name, category=category, overwrites=ch_overwrites)
+                        updated_chs += 1
                     except discord.Forbidden:
                         pass
+                    kept_ch_ids.add(existing.id)
                     continue
 
                 try:
                     if ch_kind == "voice":
-                        await guild.create_voice_channel(
+                        new_ch = await guild.create_voice_channel(
                             name=ch_name,
                             category=category,
                             overwrites=ch_overwrites,
                             reason="Авторазвёртывание структуры сервера",
                         )
                     elif ch_kind == "stage" and has_community:
-                        await guild.create_stage_channel(
+                        new_ch = await guild.create_stage_channel(
                             name=ch_name,
                             category=category,
                             overwrites=ch_overwrites,
                             reason="Авторазвёртывание структуры сервера",
                         )
                     elif ch_kind == "forum" and has_community:
-                        await guild.create_forum(
+                        new_ch = await guild.create_forum(
                             name=ch_name,
                             category=category,
                             overwrites=ch_overwrites,
                             reason="Авторазвёртывание структуры сервера",
                         )
                     elif ch_kind == "news" and has_community:
-                        await guild.create_text_channel(
+                        new_ch = await guild.create_text_channel(
                             name=ch_name,
                             category=category,
                             overwrites=ch_overwrites,
@@ -278,23 +309,48 @@ class SetupStyledChannelsView(discord.ui.View):
                         )
                     else:
                         if ch_kind == "stage":
-                            await guild.create_voice_channel(
+                            new_ch = await guild.create_voice_channel(
                                 name=ch_name,
                                 category=category,
                                 overwrites=ch_overwrites,
                                 reason="Авторазвёртывание структуры сервера",
                             )
                         else:
-                            await guild.create_text_channel(
+                            new_ch = await guild.create_text_channel(
                                 name=ch_name,
                                 category=category,
                                 overwrites=ch_overwrites,
                                 reason="Авторазвёртывание структуры сервера",
                             )
+                    kept_ch_ids.add(new_ch.id)
                     created_chs += 1
                     await asyncio.sleep(0.35)
                 except discord.HTTPException:
                     pass
+
+        if delete_extra:
+            for ch in list(guild.channels):
+                if isinstance(ch, discord.CategoryChannel) or ch.id in kept_ch_ids:
+                    continue
+                if interaction.channel_id and ch.id == interaction.channel_id:
+                    kept_current_note = f"\nℹ️ Канал <#{ch.id}> (где запущена команда) оставлен, чтобы не оборвать отчёт."
+                    continue
+                try:
+                    await ch.delete(reason="Развёртывание шаблона сервера: удаление лишнего канала")
+                    deleted_chs += 1
+                    await asyncio.sleep(0.3)
+                except (discord.Forbidden, discord.HTTPException):
+                    delete_skipped.append(f"#{ch.name}")
+
+            for cat in list(guild.categories):
+                if cat.id in kept_cat_ids:
+                    continue
+                try:
+                    await cat.delete(reason="Развёртывание шаблона сервера: удаление лишней категории")
+                    deleted_cats += 1
+                    await asyncio.sleep(0.3)
+                except (discord.Forbidden, discord.HTTPException):
+                    delete_skipped.append(f"cat:{cat.name}")
 
         synced = config.sync_guild_channels(guild)
         community_note = (
@@ -302,14 +358,42 @@ class SetupStyledChannelsView(discord.ui.View):
             if has_community
             else "\n⚠️ *На сервере не включено «Сообщество» (Community), поэтому форумы/трибуны/новости созданы как обычные каналы.*"
         )
+        skip_note = (
+            f"\n⚠️ **Не удалось удалить:** {', '.join(f'`{s}`' for s in delete_skipped[:15])}"
+            if delete_skipped
+            else ""
+        )
+        deleted_line = (
+            f"• Удалено лишних: категорий `{deleted_cats}`, каналов `{deleted_chs}`\n"
+            if delete_extra
+            else "• Лишние категории и каналы: сохранены без изменений\n"
+        )
+
         await interaction.edit_original_response(
             content=(
                 f"✅ **Структура сервера развёрнута!**\n"
-                f"• Создано категорий: `{created_cats}`\n"
-                f"• Создано каналов: `{created_chs}`\n"
-                f"• Привязано в динамическом конфиге: `{len(synced)}` объектов{community_note}"
+                f"• Категории: создано `{created_cats}`, найдено и сохранено `{updated_cats}`\n"
+                f"• Каналы: создано `{created_chs}`, найдено и сохранено `{updated_chs}`\n"
+                f"{deleted_line}"
+                f"• Привязано в динамическом конфиге: `{len(synced)}` объектов"
+                f"{kept_current_note}{community_note}{skip_note}"
             )
         )
+
+    @discord.ui.button(label="Сохранить найденные, лишние удалить", emoji="🧹", style=discord.ButtonStyle.danger)
+    async def confirm_clean(self, interaction: discord.Interaction, button: discord.ui.Button):
+        await self._apply_structure(interaction, delete_extra=True)
+
+    @discord.ui.button(label="Сохранить все (обновить/добавить)", emoji="✨", style=discord.ButtonStyle.success)
+    async def confirm_keep(self, interaction: discord.Interaction, button: discord.ui.Button):
+        await self._apply_structure(interaction, delete_extra=False)
+
+    @discord.ui.button(label="Отмена", emoji="✖️", style=discord.ButtonStyle.secondary)
+    async def cancel(self, interaction: discord.Interaction, button: discord.ui.Button):
+        if not await self._guard(interaction):
+            return
+        await interaction.response.edit_message(content="✖️ Развёртывание структуры отменено.", embed=None, view=None)
+
 
 
 class PermissionsCog(commands.Cog):

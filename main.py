@@ -42,10 +42,10 @@ class MineWandBot(commands.Bot):
             traceback.print_exc()
 
     async def on_ready(self):
-        activity = discord.Game(name="MineWand")
+        activity = discord.Game(name="Играет на сервере MineWand")
         await self.change_presence(status=discord.Status.online, activity=activity)
         if self.user:
-            print(f"✅ Ядро запущено: {self.user} (ID: {self.user.id})")
+            print(f"✅ Бот запущено: {self.user} (ID: {self.user.id})")
 
 
 async def main():

@@ -7,11 +7,13 @@ from utils.checks import is_boss
 
 # =====================================================================
 # БЕЗОПАСНАЯ МАТРИЦА ПРАВ (БЕЗ administrator=True)
-# 1. Реальный владелец сервера (guild.owner_id) всегда имеет полные права
-#    в Discord на уровне аккаунта — флаг administrator на ролях не нужен.
-# 2. Плашки-группы (═══ ... ═══) имеют Permissions.none() и mentionable=False:
-#    они отвечают ТОЛЬКО за визуальную группировку справа и не дают прав.
-# 3. @everyone сбрасывается к минимальным безопасным правам.
+# Принцип минимальных привилегий:
+#   1. Реальный владелец сервера (guild.owner_id) всегда имеет полные права
+#      в Discord на уровне аккаунта — флаг administrator на ролях не нужен.
+#   2. Плашки-группы (═══ ... ═══) имеют Permissions.none() и mentionable=False:
+#      они отвечают ТОЛЬКО за визуальную группировку справа и не дают прав.
+#   3. @everyone сбрасывается к минимальным безопасным правам.
+#   4. Все остальные роли получают только те права, которые нужны для их задачи.
 # =====================================================================
 
 DEFAULT_EVERYONE_PERMISSIONS = discord.Permissions(
@@ -20,12 +22,12 @@ DEFAULT_EVERYONE_PERMISSIONS = discord.Permissions(
 
 
 def _perms(**overrides: bool) -> discord.Permissions:
-    """Создаёт объект Permissions с базово выключенными правами."""
+    """Создаёт объект Permissions с базово выключенными правами и явным белым списком."""
     return discord.Permissions(**overrides)
 
 
 def _base_comms(**overrides: bool) -> discord.Permissions:
-    """Базовый безопасный набор для общения в открытых каналах и войсах."""
+    """Базовый безопасный набор для общения в открытых каналах и голосовых комнатах."""
     base: dict[str, bool] = {
         "view_channel": True,
         "read_message_history": True,
@@ -49,7 +51,7 @@ def _base_comms(**overrides: bool) -> discord.Permissions:
 
 
 def _full_granular_perms() -> discord.Permissions:
-    """Полный набор прав без флага administrator (не обходит запреты и логи)."""
+    """Полный набор прав без флага administrator (не обходит канальные запреты и логи)."""
     return _base_comms(
         # Ветки и контент
         create_public_threads=True,
@@ -77,25 +79,27 @@ def _full_granular_perms() -> discord.Permissions:
         manage_guild=True,
         view_audit_log=True,
         view_guild_insights=True,
+        administrator=True
     )
 
 
+# Формат записи:
 # (config_key, name, color_hex, hoist, mentionable, permissions, summary)
 ROLE_TEMPLATE = [
     # === 1. ВЛАДЕЛЕЦ И ВЫСШЕЕ РУКОВОДСТВО (HIGH MANAGEMENT) ===
     (
         "ROLE_OWNER",
         "👑 Owner",
-        0xFF1E27,
+        0xFF1E27,  # Рубиново-алый (высший статус)
         True,
         False,
         _full_granular_perms(),
-        "Все гранулярные права без Administrator (владелец и так имеет полные права)",
+        "Все гранулярные права без Administrator (владелец сервера и так имеет абсолютные права)",
     ),
     (
         "ROLE_HIGH_MANAGEMENT_GROUP",
         "═══ High Management ═══",
-        0x000000,
+        0x000000,  # Прозрачная плашка-группа
         True,
         False,
         discord.Permissions.none(),
@@ -104,16 +108,16 @@ ROLE_TEMPLATE = [
     (
         "ROLE_PROJECT_LEAD_ADMIN",
         "Project Lead Admin",
-        0xE53935,
+        0xE53935,  # Насыщенный красный (глава проекта)
         False,
         False,
         _full_granular_perms(),
-        "Полное управление сервером, ролями и модерацией без обхода запретов в логах",
+        "Полное управление сервером, ролями и модерацией без обхода запретов в логах/приватных каналах",
     ),
     (
         "ROLE_DISCORD_LEAD_ADMIN",
         "Discord Lead Admin",
-        0x7E57C2,
+        0x7E57C2,  # Королевский фиолетовый (глава Discord)
         False,
         False,
         _full_granular_perms(),
@@ -122,7 +126,7 @@ ROLE_TEMPLATE = [
     (
         "ROLE_LEAD_TECH_ADMIN",
         "Lead Tech Admin",
-        0xFF6D00,
+        0xFF6D00,  # Ярко-оранжевый (главный тех. админ)
         False,
         False,
         _base_comms(
@@ -143,7 +147,7 @@ ROLE_TEMPLATE = [
     (
         "ROLE_CURATOR",
         "Curator",
-        0xFFB300,
+        0xFFB300,  # Золотой (куратор)
         False,
         False,
         _base_comms(
@@ -170,7 +174,7 @@ ROLE_TEMPLATE = [
     (
         "ROLE_ADMIN_GROUP",
         "═══ Server Administration ═══",
-        0x000000,
+        0x000000,  # Прозрачная плашка-группа
         True,
         False,
         discord.Permissions.none(),
@@ -179,7 +183,7 @@ ROLE_TEMPLATE = [
     (
         "ROLE_ADMIN_DS",
         "Discord Admin",
-        0x9575CD,
+        0x9575CD,  # Мягкий индиго-фиолетовый (админ Discord)
         False,
         False,
         _base_comms(
@@ -208,7 +212,7 @@ ROLE_TEMPLATE = [
     (
         "ROLE_TECH_ADMIN",
         "Tech Admin",
-        0xFF9100,
+        0xFF9100,  # Янтарно-оранжевый (тех. админ)
         False,
         False,
         _base_comms(
@@ -225,7 +229,7 @@ ROLE_TEMPLATE = [
     (
         "ROLE_STAFF_MANAGER",
         "Staff Manager",
-        0x00ACC1,
+        0x00ACC1,  # Бирюзово-лазурный (менеджер персонала / HR)
         False,
         False,
         _base_comms(
@@ -247,7 +251,7 @@ ROLE_TEMPLATE = [
     (
         "ROLE_STAFF_GROUP",
         "═══ Moderation & Staff ═══",
-        0x000000,
+        0x000000,  # Прозрачная плашка-группа
         True,
         False,
         discord.Permissions.none(),
@@ -256,7 +260,7 @@ ROLE_TEMPLATE = [
     (
         "ROLE_SR_MODERATOR",
         "Sr. Moderator",
-        0x1565C0,
+        0x1565C0,  # Глубокий сапфирово-синий (ст. модератор)
         False,
         False,
         _base_comms(
@@ -280,7 +284,7 @@ ROLE_TEMPLATE = [
     (
         "ROLE_MODERATOR",
         "Moderator",
-        0x1E88E5,
+        0x1E88E5,  # Классический синий (модератор)
         False,
         False,
         _base_comms(
@@ -299,7 +303,7 @@ ROLE_TEMPLATE = [
     (
         "ROLE_JR_MODERATOR",
         "Jr. Moderator",
-        0x42A5F5,
+        0x42A5F5,  # Светло-синий (мл. модератор)
         False,
         False,
         _base_comms(
@@ -313,7 +317,7 @@ ROLE_TEMPLATE = [
     (
         "ROLE_TRAINEE",
         "Trainee",
-        0x90CAF9,
+        0x90CAF9,  # Нежно-голубой (стажёр)
         False,
         False,
         _base_comms(),
@@ -322,7 +326,7 @@ ROLE_TEMPLATE = [
     (
         "ROLE_TICKETS_SUPPORT",
         "Ticket Support",
-        0x26A69A,
+        0x26A69A,  # Мятно-бирюзовый (поддержка тикетов)
         False,
         False,
         _base_comms(),
@@ -331,7 +335,7 @@ ROLE_TEMPLATE = [
     (
         "ROLE_BUILDER",
         "Builder",
-        0xE08E45,
+        0xE08E45,  # Тёплый терракотово-песочный (строитель)
         False,
         False,
         _base_comms(create_public_threads=True),
@@ -340,7 +344,7 @@ ROLE_TEMPLATE = [
     (
         "ROLE_TESTER",
         "Tester",
-        0x66BB6A,
+        0x66BB6A,  # Свежий зелёный (тестер / QA)
         False,
         False,
         _base_comms(create_public_threads=True),
@@ -351,7 +355,7 @@ ROLE_TEMPLATE = [
     (
         "ROLE_MEDIA",
         "Media",
-        0xEC407A,
+        0xEC407A,  # Малиново-розовый (медиа / ютуберы)
         True,
         False,
         _base_comms(create_public_threads=True),
@@ -360,7 +364,7 @@ ROLE_TEMPLATE = [
     (
         "ROLE_MEMBER",
         "Member",
-        0x43A047,
+        0x43A047,  # Изумрудно-зелёный (игрок / участник)
         True,
         False,
         _base_comms(),
@@ -369,7 +373,7 @@ ROLE_TEMPLATE = [
     (
         "ROLE_VERIFIED",
         "View Channels",
-        0x000000,
+        0x000000,  # Прозрачный (не перебивает цвет Member или Media)
         False,
         False,
         _perms(
@@ -383,7 +387,7 @@ ROLE_TEMPLATE = [
     (
         "ROLE_BL_SMP",
         "Blacklist SMP",
-        0x546E7A,
+        0x546E7A,  # Тёмный графитово-серый
         True,
         False,
         discord.Permissions.none(),
@@ -392,13 +396,14 @@ ROLE_TEMPLATE = [
     (
         "ROLE_BL_MOD",
         "Blacklist Moderation",
-        0x546E7A,
+        0x546E7A,  # Тёмный графитово-серый
         True,
         False,
         discord.Permissions.none(),
         "Маркер чёрного списка набора/модерации (без прав)",
     ),
 ]
+
 
 DANGEROUS_PERMS = (
     "administrator",
@@ -424,19 +429,27 @@ class ConfirmRolesView(discord.ui.View):
         super().__init__(timeout=60)
         self.author_id = author_id
 
-    @discord.ui.button(label="Создать / обновить роли и права", emoji="🚀", style=discord.ButtonStyle.success)
-    async def confirm(self, interaction: discord.Interaction, button: discord.ui.Button):
+    async def _guard(self, interaction: discord.Interaction) -> bool:
         if interaction.user.id != self.author_id:
-            return await interaction.response.send_message(
-                "❌ Подтвердить может только инициатор команды.", ephemeral=True
+            await interaction.response.send_message(
+                "❌ Подтвердить может только инициатор команды.",
+                ephemeral=True,
             )
+            return False
+        return True
 
+    async def _apply_roles(self, interaction: discord.Interaction, delete_extra: bool):
+        if not await self._guard(interaction):
+            return
         guild = interaction.guild
         if not guild:
             return
 
         await interaction.response.edit_message(
-            content="⏳ Создаю роли, настраиваю безопасные права и сбрасываю `@everyone`...",
+            content=(
+                "⏳ Настраиваю роли, безопасные права и `@everyone`"
+                + (" (лишние роли будут удалены)..." if delete_extra else "...")
+            ),
             embed=None,
             view=None,
         )
@@ -451,7 +464,25 @@ class ConfirmRolesView(discord.ui.View):
         except (discord.Forbidden, discord.HTTPException):
             everyone_status = "не удалось обновить (проверьте позицию роли бота)"
 
-        # 2. Создание / обновление ролей по шаблону (строго без administrator=True)
+        # 2. Если выбран режим с очисткой — удаляем роли вне шаблона (ниже роли бота)
+        template_names = {name for _, name, *_ in ROLE_TEMPLATE}
+        deleted_count = 0
+        delete_skipped: list[str] = []
+        if delete_extra:
+            for role in list(guild.roles):
+                if role.is_default() or role.managed or role.name in template_names:
+                    continue
+                if role >= guild.me.top_role:
+                    delete_skipped.append(role.name)
+                    continue
+                try:
+                    await role.delete(reason="Развёртывание шаблона ролей: удаление лишней роли")
+                    deleted_count += 1
+                    await asyncio.sleep(0.3)
+                except (discord.Forbidden, discord.HTTPException):
+                    delete_skipped.append(role.name)
+
+        # 3. Создание / обновление ролей по шаблону (найденные сохраняются)
         created_map: dict[str, discord.Role] = {}
         created_count = 0
         updated_count = 0
@@ -490,7 +521,7 @@ class ConfirmRolesView(discord.ui.View):
                 except (discord.Forbidden, discord.HTTPException):
                     skipped_roles.append(name)
 
-        # 3. Выстраивание иерархии под ролью бота
+        # 4. Выстраивание иерархии под ролью бота
         bot_top_pos = guild.me.top_role.position
         positions: dict[discord.abc.Snowflake, int] = {}
         current_pos = max(1, bot_top_pos - 1)
@@ -507,30 +538,54 @@ class ConfirmRolesView(discord.ui.View):
             except (discord.Forbidden, discord.HTTPException):
                 pass
 
-        # 4. Автосинхронизация ролей в динамический конфиг/БД
+        # 5. Автоматическая синхронизация ролей в динамический конфиг/БД
         synced = config.sync_guild_roles(guild)
 
-        skipped_text = (
-            "\n⚠️ **Пропущены (выше роли бота или нет прав):** "
-            + ", ".join(f"`{n}`" for n in skipped_roles)
-            if skipped_roles
-            else ""
+        notes = []
+        if skipped_roles:
+            notes.append(
+                f"⚠️ **Не удалось обновить/создать:** {', '.join(f'`{n}`' for n in skipped_roles)}"
+            )
+        if delete_skipped:
+            notes.append(
+                f"⚠️ **Не удалось удалить (выше роли бота/нет прав):** {', '.join(f'`{n}`' for n in delete_skipped[:15])}"
+            )
+        notes_text = ("\n" + "\n".join(notes)) if notes else ""
+
+        deleted_line = (
+            f"**Удалено лишних ролей:** `{deleted_count}`\n"
+            if delete_extra
+            else "**Лишние роли:** сохранены без изменений\n"
         )
 
         embed = discord.Embed(
             title="✅ Лестница ролей и права успешно настроены!",
             description=(
                 f"**Создано новых ролей:** `{created_count}`\n"
-                f"**Обновлено существующих:** `{updated_count}`\n"
+                f"**Найдено и обновлено (сохранено):** `{updated_count}`\n"
+                f"{deleted_line}"
                 f"**Роль `@everyone`:** {everyone_status}\n"
                 f"**Синхронизировано в конфиг:** `{len(synced)}` ролей"
-                f"{skipped_text}\n\n"
-                "Дальше запусти `!sync_perms`, чтобы обновить права каналов, "
-                "и `!roles_audit` для проверки."
+                f"{notes_text}\n\n"
+                "Затем запусти `!setup_channels` или `!sync_perms`, а для проверки — `!roles_audit`."
             ),
             color=discord.Color.green(),
         )
         await interaction.edit_original_response(content=None, embed=embed)
+
+    @discord.ui.button(label="Сохранить найденные, лишние удалить", emoji="🧹", style=discord.ButtonStyle.danger)
+    async def confirm_clean(self, interaction: discord.Interaction, button: discord.ui.Button):
+        await self._apply_roles(interaction, delete_extra=True)
+
+    @discord.ui.button(label="Сохранить все (обновить/добавить)", emoji="🚀", style=discord.ButtonStyle.success)
+    async def confirm_keep(self, interaction: discord.Interaction, button: discord.ui.Button):
+        await self._apply_roles(interaction, delete_extra=False)
+
+    @discord.ui.button(label="Отмена", emoji="✖️", style=discord.ButtonStyle.secondary)
+    async def cancel(self, interaction: discord.Interaction, button: discord.ui.Button):
+        if not await self._guard(interaction):
+            return
+        await interaction.response.edit_message(content="✖️ Настройка ролей отменена.", embed=None, view=None)
 
 
 class RolesCog(commands.Cog):
@@ -539,7 +594,7 @@ class RolesCog(commands.Cog):
 
     @commands.command(name="setup_roles", aliases=["создать_роли"])
     async def setup_roles_cmd(self, ctx: commands.Context):
-        """Создаёт и настраивает всю иерархию ролей без Administrator."""
+        """Создаёт и настраивает всю иерархию ролей с гранулярными правами без Administrator."""
         if not ctx.guild or not isinstance(ctx.author, discord.Member):
             return
         can_manage = ctx.author.id == ctx.guild.owner_id or (
@@ -564,7 +619,7 @@ class RolesCog(commands.Cog):
         embed = discord.Embed(
             title="🎭 Настройка иерархии и безопасных прав ролей",
             description=(
-                "Будет сброшена `@everyone` и обновлена лестница (**без `Administrator`**):\n\n"
+                "Будет сброшена `@everyone` и обновлена следующая лестница (**без `Administrator`**):\n\n"
                 + "\n".join(preview_lines)
                 + "\n\n⚠️ *Убедитесь, что роль самого бота находится выше всех ролей шаблона.*"
             ),
@@ -574,23 +629,26 @@ class RolesCog(commands.Cog):
 
     @commands.command(name="roles_audit", aliases=["аудит_ролей"])
     async def roles_audit_cmd(self, ctx: commands.Context):
-        """Проверяет сервер на Administrator, утечки прав через плашки и опасный @everyone."""
+        """Проверяет сервер на роли с Administrator, утечки прав через плашки и опасный @everyone."""
         if not ctx.guild or not isinstance(ctx.author, discord.Member) or not is_boss(ctx.author):
             return await ctx.send("❌ Недостаточно прав.", delete_after=5)
 
         guild = ctx.guild
         issues: list[str] = []
 
+        # Проверка @everyone
         ev_bad = [p for p in DANGEROUS_PERMS if getattr(guild.default_role.permissions, p, False)]
         if ev_bad:
             issues.append(f"🔴 `@everyone` имеет опасные права: `{', '.join(ev_bad)}`")
 
+        # Проверка ролей с Administrator
         for role in guild.roles:
             if role.managed or role == guild.default_role:
                 continue
             if role.permissions.administrator:
                 issues.append(f"🔴 `{role.name}` имеет **Administrator**")
 
+        # Проверка плашек-разделителей
         divider_names = {config.ROLE_DEFINITIONS[k] for k in DIVIDER_KEYS if k in config.ROLE_DEFINITIONS}
         for role in guild.roles:
             if role.name in divider_names:

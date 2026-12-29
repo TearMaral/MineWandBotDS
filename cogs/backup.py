@@ -626,7 +626,6 @@ class ConfirmRestoreView(discord.ui.View):
                         name=ch_name,
                         category=category,
                         overwrites=overwrites,
-                        topic=chdata.get("topic"),
                         reason="Восстановление из бэкапа",
                     )
                 elif ch_type == "forum" and has_community:

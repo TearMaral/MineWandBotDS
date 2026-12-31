@@ -4,6 +4,7 @@ from discord.ext import commands
 import config
 from config import normalize_styled_text
 from utils.checks import is_boss
+from utils.settings import settings
 
 
 GROUP_HIGH_MGMT = ["ROLE_PROJECT_LEAD_ADMIN", "ROLE_DISCORD_LEAD_ADMIN", "ROLE_LEAD_TECH_ADMIN", "ROLE_CURATOR"]
@@ -127,15 +128,7 @@ STYLED_SERVER_STRUCTURE = [
 
 
 def resolve_role(guild: discord.Guild, cfg_key: str) -> discord.Role | None:
-    role_id = getattr(config, cfg_key, 0)
-    if role_id:
-        role = guild.get_role(role_id)
-        if role:
-            return role
-    role_name = config.ROLE_DEFINITIONS.get(cfg_key)
-    if role_name:
-        return discord.utils.get(guild.roles, name=role_name)
-    return None
+    return settings.resolve_role(guild, cfg_key)
 
 
 def detect_profile_by_category(category_name: str) -> str:
@@ -667,8 +660,10 @@ class PermissionsCog(commands.Cog):
     async def apply_channel_permissions(self, channel: discord.abc.GuildChannel):
         if channel.name.startswith(("ticket-", "closed-")):
             return
-        if isinstance(channel, discord.VoiceChannel) and channel.category_id == getattr(config, "CAT_VOICE", 0):
-            if channel.id != getattr(config, "VC_CREATOR", 0):
+        voice_category = settings.resolve_category(channel.guild, "CAT_VOICE")
+        creator_channel = settings.resolve_channel(channel.guild, "VC_CREATOR")
+        if isinstance(channel, discord.VoiceChannel) and voice_category and channel.category_id == voice_category.id:
+            if not creator_channel or channel.id != creator_channel.id:
                 return
 
         if isinstance(channel, discord.CategoryChannel):
@@ -778,12 +773,12 @@ class PermissionsCog(commands.Cog):
         if not ctx.guild or not isinstance(ctx.author, discord.Member) or not is_boss(ctx.author):
             return await ctx.send("❌ Недостаточно прав.", delete_after=5)
 
-        config.sync_guild_channels(ctx.guild)
         lines = []
         for key in config.CHANNEL_DEFINITIONS:
-            cid = getattr(config, key, 0)
-            if cid:
-                lines.append(f"🟢 `{key}` → <#{cid}>")
+            channel = settings.resolve_channel(ctx.guild, key)
+            if channel:
+                marker = "🟡" if settings.has_override(ctx.guild.id, key) else "⚪"
+                lines.append(f"{marker} `{key}` → {channel.mention}")
             else:
                 lines.append(f"🔴 `{key}` — *не найден*")
 

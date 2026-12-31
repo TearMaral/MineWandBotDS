@@ -4,18 +4,20 @@ from discord.ext import commands
 import config
 from database import DB_PATH, next_counter
 from utils.checks import is_boss, is_staff
+from utils.settings import settings
 
 # Настройки отделов:
-# key: (Название отдела, Префикс канала, Эмодзи, ID роли исполнителей, ID роли куратора)
+# key: (Название отдела, Префикс канала, Эмодзи, ключ роли исполнителей, ключ роли куратора)
 DEPARTMENTS = {
-    "tech": ("Тех. Администраторы", "тех", "⚙️", config.ROLE_TECH_ADMIN, config.ROLE_LEAD_TECH_ADMIN),
-    "build": ("Строители", "билд", "🏗️", config.ROLE_BUILDER, config.ROLE_CURATOR_BUILDER),
-    "mod": ("Модераторы", "мод", "🛡️", config.ROLE_MODERATOR, config.ROLE_CURATOR_MOD),
-    "test": ("Тестеры", "тест", "🧪", config.ROLE_TESTER, config.ROLE_LEAD_TECH_ADMIN),
+    "tech": ("Тех. Администраторы", "тех", "⚙️", "ROLE_TECH_ADMIN", "ROLE_LEAD_TECH_ADMIN"),
+    "build": ("Строители", "билд", "🏗️", "ROLE_BUILDER", "ROLE_CURATOR_BUILDER"),
+    "mod": ("Модераторы", "мод", "🛡️", "ROLE_MODERATOR", "ROLE_CURATOR_MOD"),
+    "test": ("Тестеры", "тест", "🧪", "ROLE_TESTER", "ROLE_LEAD_TECH_ADMIN"),
 }
 
 def _ch_id(guild: discord.Guild, key: str) -> int:
-    return config.get_channel_id(key, guild.id)
+    channel = settings.resolve_channel(guild, key)
+    return channel.id if channel else 0
 
 
 def format_status_text(status: str, worker_id: int) -> str:
@@ -72,10 +74,12 @@ class TaskCreateModal(discord.ui.Modal):
         await interaction.response.defer(ephemeral=True)
 
         task_id = await next_counter("tasks")
-        dept_name, prefix, emoji, role_id, curator_id = DEPARTMENTS[self.dept_key]
+        dept_name, prefix, emoji, role_key, curator_key = DEPARTMENTS[self.dept_key]
+        dept_role = settings.resolve_role(guild, role_key)
+        curator_role = settings.resolve_role(guild, curator_key)
 
         # 1. Создаём приватный канал задачи в категории Персонал
-        category = guild.get_channel(_ch_id(guild, "CAT_TASKS"))
+        category = settings.resolve_category(guild, "CAT_TASKS")
         overwrites = {
             guild.default_role: discord.PermissionOverwrite(view_channel=False),
             member: discord.PermissionOverwrite(
@@ -86,12 +90,9 @@ class TaskCreateModal(discord.ui.Modal):
             ),
         }
 
-        allowed_role_ids = set(config.BOSS_ROLES + [role_id, curator_id])
-        if getattr(config, "ROLE_OWNER", 0):
-            allowed_role_ids.add(config.ROLE_OWNER)
-
-        for r_id in allowed_role_ids:
-            role = guild.get_role(r_id)
+        allowed_role_keys = set(config.BOSS_ROLE_KEYS + (role_key, curator_key, "ROLE_OWNER"))
+        for allowed_role_key in allowed_role_keys:
+            role = settings.resolve_role(guild, allowed_role_key)
             if role:
                 overwrites[role] = discord.PermissionOverwrite(
                     view_channel=True, send_messages=True, read_message_history=True, attach_files=True
@@ -111,7 +112,7 @@ class TaskCreateModal(discord.ui.Modal):
         board_embed = discord.Embed(
             title=f"{emoji} Задача #{task_id:04d} — {self.task_title.value}",
             description=(
-                f"**Отдел:** {dept_name} (<@&{role_id}>)\n"
+                f"**Отдел:** {dept_name} ({dept_role.mention if dept_role else 'роль не назначена'})\n"
                 f"**Поставил:** {member.mention}\n"
                 f"**Срок / Приоритет:** {self.deadline.value}\n"
                 f"**Рабочий канал:** {task_channel.mention}\n\n"
@@ -121,13 +122,12 @@ class TaskCreateModal(discord.ui.Modal):
             timestamp=discord.utils.utcnow(),
         )
         board_embed.add_field(name="Текущий статус", value=format_status_text("open", 0), inline=False)
-        board_id = _ch_id(guild, "CH_TASK_BOARD")
-        board_channel = guild.get_channel(board_id)
-
+        board_channel = settings.resolve_channel(guild, "CH_TASK_BOARD")
+        board_id = board_channel.id if board_channel else 0
         board_msg_id = 0
-        board_channel = guild.get_channel(config.CH_TASK_BOARD)
         if isinstance(board_channel, discord.TextChannel):
-            board_msg = await board_channel.send(content=f"<@&{role_id}>", embed=board_embed)
+            content = dept_role.mention if dept_role else None
+            board_msg = await board_channel.send(content=content, embed=board_embed)
             board_msg_id = board_msg.id
 
         # 3. Сохраняем задачу в SQLite
@@ -156,7 +156,10 @@ class TaskCreateModal(discord.ui.Modal):
         work_embed.set_footer(text="Используйте кнопки ниже для смены статуса задачи")
 
         await task_channel.send(
-            content=f"<@&{role_id}> | Глава отдела: <@&{curator_id}>",
+            content=(
+                f"{dept_role.mention if dept_role else dept_name} | "
+                f"Глава отдела: {curator_role.mention if curator_role else 'не назначен'}"
+            ),
             embed=work_embed,
             view=TaskControlView(),
         )
@@ -319,9 +322,11 @@ class TaskControlView(discord.ui.View):
 
         await self._sync_board_message(guild, board_msg_id, "review", final_worker, discord.Color.purple())
 
-        curator_id = DEPARTMENTS.get(dept_key, ("", "", "", 0, config.ROLE_ADMIN_DS))[4]
+        curator_key = DEPARTMENTS.get(dept_key, ("", "", "", "", "ROLE_ADMIN_DS"))[4]
+        curator_role = settings.resolve_role(guild, curator_key)
         await interaction.response.send_message(
-            f"🟣 Задача **#{task_id:04d}** отправлена на проверку! <@{author_id}> <@&{curator_id}>"
+            f"🟣 Задача **#{task_id:04d}** отправлена на проверку! "
+            f"<@{author_id}> {curator_role.mention if curator_role else ''}"
         )
 
     @discord.ui.button(label="Принять (Готово)", emoji="✅", style=discord.ButtonStyle.success, custom_id="mw_task_done")
@@ -360,7 +365,7 @@ class TaskControlView(discord.ui.View):
         # Публикуем отчёт о выполненной задаче в #отчетность
         report_ch = guild.get_channel(_ch_id(guild, "CH_REPORTS"))
         if isinstance(report_ch, discord.TextChannel):
-            dept_name, _, emoji, _, _ = DEPARTMENTS.get(dept_key, ("Отдел", "", "📌", 0, 0))
+            dept_name, _, emoji, _, _ = DEPARTMENTS.get(dept_key, ("Отдел", "", "📌", "", ""))
             worker_text = f"<@{worker_id}>" if worker_id else "Не указан"
             report_embed = discord.Embed(
                 title=f"✅ Отчёт по задаче #{task_id:04d}",

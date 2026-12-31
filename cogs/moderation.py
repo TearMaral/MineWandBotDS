@@ -4,9 +4,9 @@ import aiosqlite
 import discord
 from discord import app_commands
 from discord.ext import commands
-import config
 from database import DB_PATH
 from utils.checks import is_boss, is_staff, is_moderator
+from utils.settings import settings
 
 
 def parse_duration(duration_str: str) -> timedelta | None:
@@ -42,7 +42,7 @@ class ModerationCog(commands.Cog):
         return bool(getattr(member.guild_permissions, perm_name, False))
 
     async def _send_mod_log(self, guild: discord.Guild, embed: discord.Embed):
-        log_ch = guild.get_channel(config.CH_LOGS)
+        log_ch = settings.resolve_channel(guild, "CH_LOGS")
         if isinstance(log_ch, discord.TextChannel):
             try:
                 await log_ch.send(embed=embed)
@@ -175,7 +175,11 @@ class ModerationCog(commands.Cog):
     @app_commands.command(name="unwarn", description="Снять предупреждение по его ID")
     @app_commands.describe(warn_id="Номер предупреждения (например: 1)")
     async def unwarn_cmd(self, interaction: discord.Interaction, warn_id: int):
-        if not interaction.guild or not isinstance(interaction.user, discord.Member) or not is_staff(interaction.user):
+        if (
+            not interaction.guild
+            or not isinstance(interaction.user, discord.Member)
+            or not is_moderator(interaction.user)
+        ):
             return await interaction.response.send_message("❌ Доступно только модерации.", ephemeral=True)
 
         async with aiosqlite.connect(DB_PATH) as db:
@@ -638,7 +642,7 @@ class ModerationCog(commands.Cog):
             return
 
         target_roles = [interaction.guild.default_role]
-        verified_role = interaction.guild.get_role(getattr(config, "ROLE_VERIFIED", 0))
+        verified_role = settings.resolve_role(interaction.guild, "ROLE_VERIFIED")
         if verified_role:
             target_roles.append(verified_role)
 
@@ -689,7 +693,7 @@ class ModerationCog(commands.Cog):
             return
 
         target_roles = [interaction.guild.default_role]
-        verified_role = interaction.guild.get_role(getattr(config, "ROLE_VERIFIED", 0))
+        verified_role = settings.resolve_role(interaction.guild, "ROLE_VERIFIED")
         if verified_role:
             target_roles.append(verified_role)
 

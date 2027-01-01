@@ -241,3 +241,4 @@ __pycache__/
 backups/
 cogs/backup_test.py
 bot.zip
+*.zip

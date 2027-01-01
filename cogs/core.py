@@ -288,33 +288,12 @@ class CoreCog(commands.Cog):
 
     @commands.command(name="adminhelp", aliases=["syshelp", "команды"])
     async def admin_help(self, ctx: commands.Context):
-        """Справка по системным !-командам управления ботом."""
-        if not isinstance(ctx.author, discord.Member) or not is_boss(ctx.author):
-            return await ctx.send("❌ Недостаточно прав.", delete_after=5)
-
-        embed = discord.Embed(
-            title="🛠️ Системные команды управления ботом",
-            description=(
-                "`!ping` — проверить задержку и аптайм бота\n"
-                "`!cogs` — список всех модулей и их статус\n"
-                "`!reload [модуль|all]` — перезагрузить модуль (и `config.py` / `checks.py`)\n"
-                "`!unload <модуль>` — отключить указанный модуль\n"
-                "`!sync` — очистить дубликаты и синхронизировать слэш-команды\n"
-                "`!restart` — полный перезапуск процесса бота\n"
-                "`!stop` — выключить бота\n\n"
-                "**Настройка сервера и панелей:**\n"
-                "`!setup_roles` — развернуть лестницу ролей с цветами\n"
-                "`!sync_perms [категория]` — настроить права доступа в каналах\n"
-                "`!dump_ids` — выгрузить ID ролей и каналов текущего сервера\n"
-                "`/setup_applications` — отправить панели набора и кнопки анкет\n"
-                "`/toggle_application` — включить/выключить набор на должность\n"
-                "`!задачи` — панель постановки задач\n"
-                "`!тикеты` — панель создания обращений\n"
-                "`!войспанель` — панель управления голосовыми каналами"
-            ),
-            color=discord.Color.blurple(),
-        )
-        await ctx.send(embed=embed)
+        """Перенаправляет на единую справку !help с автоопределением прав."""
+        help_cmd = self.bot.get_command("help")
+        if help_cmd is not None:
+            await ctx.invoke(help_cmd)
+            return
+        await ctx.send("ℹ️ Модуль `help` сейчас не загружен. Загрузите его: `!reload help`.", delete_after=8)
 
     @commands.Cog.listener()
     async def on_command_error(self, ctx: commands.Context, error: commands.CommandError):

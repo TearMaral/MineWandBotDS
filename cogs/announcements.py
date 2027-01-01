@@ -636,6 +636,7 @@ class AnnouncementsCog(commands.Cog):
         await self.bot.wait_until_ready()
 
     @app_commands.command(name="post", description="Опубликовать или запланировать Embed-пост от имени бота")
+    @app_commands.default_permissions(manage_messages=True)
     @app_commands.describe(
         channel="Канал или ветка для публикации (по умолчанию — текущий)",
         publish_at="Когда опубликовать: 30m, 2ч, 1d 3h, 18:30, 31.12.2026 18:00",
@@ -699,6 +700,7 @@ class AnnouncementsCog(commands.Cog):
         )
 
     @app_commands.command(name="scheduled_posts", description="Показать список запланированных постов")
+    @app_commands.default_permissions(manage_messages=True)
     async def scheduled_posts_cmd(self, interaction: discord.Interaction):
         if not isinstance(interaction.user, discord.Member) or not is_boss(interaction.user):
             return await interaction.response.send_message(
@@ -730,6 +732,7 @@ class AnnouncementsCog(commands.Cog):
         await interaction.response.send_message(embed=embed, ephemeral=True)
 
     @app_commands.command(name="cancel_post", description="Отменить запланированный пост по ID")
+    @app_commands.default_permissions(manage_messages=True)
     @app_commands.describe(post_id="ID поста из команды /scheduled_posts")
     async def cancel_post_cmd(self, interaction: discord.Interaction, post_id: int):
         if not isinstance(interaction.user, discord.Member) or not is_boss(interaction.user):
@@ -749,6 +752,7 @@ class AnnouncementsCog(commands.Cog):
         )
 
     @app_commands.command(name="post_now", description="Опубликовать запланированный пост прямо сейчас")
+    @app_commands.default_permissions(manage_messages=True)
     @app_commands.describe(post_id="ID поста из команды /scheduled_posts")
     async def post_now_cmd(self, interaction: discord.Interaction, post_id: int):
         if not isinstance(interaction.user, discord.Member) or not is_boss(interaction.user):
@@ -770,6 +774,7 @@ class AnnouncementsCog(commands.Cog):
             await interaction.response.send_message(f"❌ Ошибка публикации `#{post_id}`: `{info}`", ephemeral=True)
 
     @app_commands.command(name="edit_post", description="Отредактировать существующий Embed-пост бота по ID")
+    @app_commands.default_permissions(manage_messages=True)
     @app_commands.describe(
         message_id="ID сообщения бота (ПКМ по сообщению -> Копировать ID)",
         channel="Канал, в котором находится сообщение (по умолчанию — текущий)",
@@ -818,6 +823,7 @@ class AnnouncementsCog(commands.Cog):
         await interaction.response.send_modal(EditPostModal(msg, msg.embeds[0]))
 
     @app_commands.command(name="say", description="Отправить обычное текстовое сообщение от лица бота")
+    @app_commands.default_permissions(manage_messages=True)
     @app_commands.describe(text="Текст сообщения", channel="Канал (по умолчанию — текущий)")
     async def say_cmd(
         self,

@@ -171,6 +171,7 @@ class MonitorCog(commands.Cog):
         return embed
 
     @app_commands.command(name="stats", description="Показать потребление ресурсов бота в реальном времени")
+    @app_commands.default_permissions(administrator=True)
     @app_commands.guild_only()
     async def stats_slash(self, interaction: discord.Interaction):
         if not isinstance(interaction.user, discord.Member) or not is_boss(interaction.user):

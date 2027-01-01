@@ -4,7 +4,7 @@ import asyncio
 import discord
 from discord.ext import commands
 from dotenv import load_dotenv
-from database import init_db
+from database import close_db, init_db
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 COGS_DIR = os.path.join(BASE_DIR, "cogs")
@@ -13,7 +13,10 @@ load_dotenv(os.path.join(BASE_DIR, ".env"))
 
 class MineWandBot(commands.Bot):
     def __init__(self):
+        # Включаем только реально используемые интенты (presences не используется).
         intents = discord.Intents.all()
+        intents.members = True
+        intents.message_content = True
         super().__init__(command_prefix="!", intents=intents, help_command=None)
 
     async def setup_hook(self):
@@ -45,11 +48,15 @@ class MineWandBot(commands.Bot):
             print("❌ Ошибка синхронизации слэш-команд:")
             traceback.print_exc()
 
+    async def close(self):
+        await close_db()
+        await super().close()
+
     async def on_ready(self):
         activity = discord.Game(name="Играет на сервере MineWand")
         await self.change_presence(status=discord.Status.online, activity=activity)
         if self.user:
-            print(f"✅ Бот запущено: {self.user} (ID: {self.user.id})")
+            print(f"✅ Бот запущен: {self.user} (ID: {self.user.id})")
 
 
 async def main():

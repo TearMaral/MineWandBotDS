@@ -1,11 +1,10 @@
 import time
 from datetime import time as dt_time, timezone, timedelta
-import aiosqlite
 import discord
 from discord import app_commands
 from discord.ext import commands, tasks
 import config
-from database import DB_PATH
+from database import get_db
 from utils.checks import is_boss, is_staff
 from utils.settings import settings
 
@@ -42,16 +41,40 @@ class StaffStatsCog(commands.Cog):
         if elapsed <= 0:
             return
 
-        async with aiosqlite.connect(DB_PATH) as db:
-            await db.execute(
-                """
-                INSERT INTO staff_voice_time (user_id, total_seconds)
-                VALUES (?, ?)
-                ON CONFLICT(user_id) DO UPDATE SET total_seconds = total_seconds + excluded.total_seconds
-                """,
-                (user_id, elapsed),
-            )
-            await db.commit()
+        db = await get_db()
+        await db.execute(
+            """
+            INSERT INTO staff_voice_time (user_id, total_seconds)
+            VALUES (?, ?)
+            ON CONFLICT(user_id) DO UPDATE SET total_seconds = total_seconds + excluded.total_seconds
+            """,
+            (user_id, elapsed),
+        )
+        await db.commit()
+
+    async def _flush_all_active_sessions(self) -> None:
+        """Сохраняет накопленное время всех активных голосовых сессий без сброса таймера."""
+        if not self.voice_sessions:
+            return
+        now = time.time()
+        updates: list[tuple[int, int]] = []
+        for user_id, joined_at in list(self.voice_sessions.items()):
+            elapsed = int(now - joined_at)
+            if elapsed > 0:
+                updates.append((user_id, elapsed))
+                self.voice_sessions[user_id] = now
+        if not updates:
+            return
+        db = await get_db()
+        await db.executemany(
+            """
+            INSERT INTO staff_voice_time (user_id, total_seconds)
+            VALUES (?, ?)
+            ON CONFLICT(user_id) DO UPDATE SET total_seconds = total_seconds + excluded.total_seconds
+            """,
+            updates,
+        )
+        await db.commit()
 
     @commands.Cog.listener()
     async def on_ready(self):
@@ -81,34 +104,31 @@ class StaffStatsCog(commands.Cog):
             await self._flush_voice_time(member.id)
 
     async def _get_member_metrics(self, user_id: int) -> dict[str, int]:
-        """Собирает все показатели сотрудника из SQLite."""
-        # Если сотрудник прямо сейчас в войсе — сохраняем актуальный отрезок перед подсчётом
+        """Собирает все показатели одного сотрудника из SQLite."""
         if user_id in self.voice_sessions:
             await self._flush_voice_time(user_id)
             self.voice_sessions[user_id] = time.time()
 
-        async with aiosqlite.connect(DB_PATH) as db:
-            # 1. Задачи
-            async with db.execute(
-                "SELECT status, COUNT(*) FROM tasks WHERE worker_id = ? GROUP BY status",
-                (user_id,),
-            ) as c:
-                task_rows = dict(await c.fetchall())
+        db = await get_db()
+        async with db.execute(
+            "SELECT status, COUNT(*) FROM tasks WHERE worker_id = ? GROUP BY status",
+            (user_id,),
+        ) as c:
+            task_rows = dict(await c.fetchall())
 
-            # 2. Закрытые тикеты (считаем по сообщениям или закрытым тикетам; добавим подсчёт по базе)
-            async with db.execute(
-                "SELECT COUNT(*) FROM warns WHERE moderator_id = ?",
-                (user_id,),
-            ) as c:
-                warns_issued = (await c.fetchone())[0]
+        async with db.execute(
+            "SELECT COUNT(*) FROM warns WHERE moderator_id = ?",
+            (user_id,),
+        ) as c:
+            row = await c.fetchone()
+            warns_issued = row[0] if row else 0
 
-            # 3. Время в голосовых каналах
-            async with db.execute(
-                "SELECT total_seconds FROM staff_voice_time WHERE user_id = ?",
-                (user_id,),
-            ) as c:
-                row = await c.fetchone()
-                voice_seconds = row[0] if row else 0
+        async with db.execute(
+            "SELECT total_seconds FROM staff_voice_time WHERE user_id = ?",
+            (user_id,),
+        ) as c:
+            row = await c.fetchone()
+            voice_seconds = row[0] if row else 0
 
         return {
             "tasks_done": task_rows.get("done", 0),
@@ -116,6 +136,50 @@ class StaffStatsCog(commands.Cog):
             "warns_issued": warns_issued,
             "voice_seconds": voice_seconds,
         }
+
+    async def _get_bulk_metrics(self, user_ids: list[int]) -> dict[int, dict[str, int]]:
+        """Пакетно собирает метрики всех переданных сотрудников (без N+1 запросов)."""
+        metrics: dict[int, dict[str, int]] = {
+            uid: {
+                "tasks_done": 0,
+                "tasks_active": 0,
+                "warns_issued": 0,
+                "voice_seconds": 0,
+            }
+            for uid in user_ids
+        }
+        if not user_ids:
+            return metrics
+
+        await self._flush_all_active_sessions()
+        db = await get_db()
+        placeholders = ",".join("?" for _ in user_ids)
+
+        async with db.execute(
+            f"SELECT worker_id, status, COUNT(*) FROM tasks WHERE worker_id IN ({placeholders}) GROUP BY worker_id, status",
+            user_ids,
+        ) as c:
+            for worker_id, status, cnt in await c.fetchall():
+                if status == "done":
+                    metrics[worker_id]["tasks_done"] += cnt
+                elif status in ("in_progress", "review"):
+                    metrics[worker_id]["tasks_active"] += cnt
+
+        async with db.execute(
+            f"SELECT moderator_id, COUNT(*) FROM warns WHERE moderator_id IN ({placeholders}) GROUP BY moderator_id",
+            user_ids,
+        ) as c:
+            for moderator_id, cnt in await c.fetchall():
+                metrics[moderator_id]["warns_issued"] = cnt
+
+        async with db.execute(
+            f"SELECT user_id, total_seconds FROM staff_voice_time WHERE user_id IN ({placeholders})",
+            user_ids,
+        ) as c:
+            for uid, total_seconds in await c.fetchall():
+                metrics[uid]["voice_seconds"] = total_seconds
+
+        return metrics
 
     # --- /STAFF_STATS ---
 
@@ -163,6 +227,7 @@ class StaffStatsCog(commands.Cog):
     # --- /STAFF_TOP ---
 
     @app_commands.command(name="staff_top", description="Рейтинг активности всей команды проекта")
+    @app_commands.default_permissions(administrator=True)
     async def staff_top_cmd(self, interaction: discord.Interaction):
         if not interaction.guild or not isinstance(interaction.user, discord.Member) or not is_boss(interaction.user):
             return await interaction.response.send_message(
@@ -172,9 +237,10 @@ class StaffStatsCog(commands.Cog):
         await interaction.response.defer()
 
         staff_members = [m for m in interaction.guild.members if not m.bot and is_staff(m)]
+        metrics_map = await self._get_bulk_metrics([m.id for m in staff_members])
         stats_list = []
         for m in staff_members:
-            data = await self._get_member_metrics(m.id)
+            data = metrics_map[m.id]
             score = data["tasks_done"] * 10 + data["warns_issued"] * 2 + (data["voice_seconds"] // 1800)
             stats_list.append((score, m, data))
 
@@ -214,9 +280,10 @@ class StaffStatsCog(commands.Cog):
             if not staff_members:
                 continue
 
+            metrics_map = await self._get_bulk_metrics([m.id for m in staff_members])
             lines = []
             for m in staff_members:
-                d = await self._get_member_metrics(m.id)
+                d = metrics_map[m.id]
                 if d["tasks_done"] or d["tasks_active"] or d["warns_issued"] or d["voice_seconds"] >= 60:
                     lines.append(
                         f"• {m.mention}: ✅ `{d['tasks_done']}` задач | "
@@ -239,4 +306,3 @@ class StaffStatsCog(commands.Cog):
 
 async def setup(bot: commands.Bot):
     await bot.add_cog(StaffStatsCog(bot))
-    

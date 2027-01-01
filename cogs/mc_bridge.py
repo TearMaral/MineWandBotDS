@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import hmac
 import json
+import logging
 import os
 import time
 import uuid
@@ -14,7 +15,9 @@ from aiohttp import web
 import discord
 from discord import app_commands
 from discord.ext import commands, tasks
+from utils.checks import get_mc_admin_ids
 
+logger = logging.getLogger(__name__)
 LIVE_STATE_FILE = Path("mc_live_state.json")
 
 
@@ -45,7 +48,7 @@ class MCBridgeCog(commands.Cog):
             self.live_channel_id = int(data.get("channel_id", 0))
             self.live_message_id = int(data.get("message_id", 0))
         except Exception:
-            pass
+            logger.warning("Failed to read mc_live_state.json", exc_info=True)
 
     def _save_live_state(self) -> None:
         LIVE_STATE_FILE.write_text(
@@ -69,10 +72,7 @@ class MCBridgeCog(commands.Cog):
             self.port = 8090
 
         # Жёсткая привязка к пользователям и каналу из .env
-        raw_admins = os.getenv("MC_ADMIN_IDS", "")
-        self.admin_ids = {
-            int(x.strip()) for x in raw_admins.split(",") if x.strip().isdigit()
-        }
+        self.admin_ids = get_mc_admin_ids()
         raw_ch = os.getenv("MC_CONTROL_CHANNEL_ID", "0").strip()
         self.control_channel_id = int(raw_ch) if raw_ch.isdigit() else 0
 
@@ -264,7 +264,7 @@ class MCBridgeCog(commands.Cog):
             self.live_message_id = 0
             self._save_live_state()
         except Exception:
-            pass
+            logger.warning("Failed to update MC live status message", exc_info=True)
 
     @live_updater.before_loop
     async def _before_live(self) -> None:
@@ -276,6 +276,7 @@ class MCBridgeCog(commands.Cog):
         await interaction.response.send_message(embed=self._build_status_embed())
 
     @app_commands.command(name="mc_live_setup", description="Создать live-сообщение статуса в этом канале")
+    @app_commands.default_permissions(administrator=True)
     async def mc_live_setup(self, interaction: discord.Interaction) -> None:
         err = self._check_access(interaction)
         if err:
@@ -288,14 +289,17 @@ class MCBridgeCog(commands.Cog):
         self._save_live_state()
 
     @app_commands.command(name="mc_techon", description="Включить тех. работы на сервере (/techon)")
+    @app_commands.default_permissions(administrator=True)
     async def mc_techon(self, interaction: discord.Interaction) -> None:
         await self._exec_remote_cmd(interaction, "techon")
 
     @app_commands.command(name="mc_techoff", description="Выключить тех. работы на сервере (/techoff)")
+    @app_commands.default_permissions(administrator=True)
     async def mc_techoff(self, interaction: discord.Interaction) -> None:
         await self._exec_remote_cmd(interaction, "techoff")
 
     @app_commands.command(name="mc_restart", description="Перезагрузить Minecraft-сервер")
+    @app_commands.default_permissions(administrator=True)
     async def mc_restart(self, interaction: discord.Interaction) -> None:
         err = self._check_access(interaction)
         if err:
@@ -310,6 +314,7 @@ class MCBridgeCog(commands.Cog):
         await interaction.followup.send(f"{icon} {reply.get('message', '')}", ephemeral=True)
 
     @app_commands.command(name="mc_cmd", description="Выполнить разрешённую команду в консоли сервера")
+    @app_commands.default_permissions(administrator=True)
     @app_commands.describe(command="Команда без слэша, например: techon")
     async def mc_cmd(self, interaction: discord.Interaction, command: str) -> None:
         await self._exec_remote_cmd(interaction, command)
@@ -328,6 +333,7 @@ class MCBridgeCog(commands.Cog):
         await interaction.followup.send(f"{icon} {reply.get('message', '')}", ephemeral=True)
 
     @app_commands.command(name="mc_reload", description="Перезагрузить конфиг плагина и права моста без рестарта")
+    @app_commands.default_permissions(administrator=True)
     async def mc_reload(self, interaction: discord.Interaction) -> None:
         err = self._check_access(interaction)
         if err:

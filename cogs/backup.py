@@ -12,7 +12,7 @@ from discord.ext import commands, tasks
 import config
 from database import BASE_DIR, DB_PATH
 from utils.db_backups import create_database_backup
-from utils.checks import BOT_OWNERS
+from utils.checks import is_super_owner as _is_super_owner
 
 logger = logging.getLogger(__name__)
 BACKUPS_DIR = os.path.join(BASE_DIR, "backups")
@@ -20,22 +20,6 @@ MAX_BACKUPS = 10
 MAX_DISCORD_FILE_BYTES = 8 * 1024 * 1024  # 8 МБ — безопасный лимит загрузки в Discord
 MAX_MESSAGES_SCAN_PER_CHANNEL = 300  # Сколько последних сообщений сканировать в каждом канале при бэкапе
 PROGRESS_EDIT_INTERVAL = 1.5  # Троттлинг обновления прогресс-бара (сек)
-
-
-async def _is_super_owner(
-    bot: commands.Bot,
-    user: discord.abc.User,
-    guild: discord.Guild | None,
-) -> bool:
-    """Доступ владельцу бота (Developer Portal / BOT_OWNERS) или владельцу сервера."""
-    if user.id in BOT_OWNERS:
-        return True
-    if guild and user.id == guild.owner_id:
-        return True
-    try:
-        return await bot.is_owner(user)
-    except Exception:
-        return False
 
 
 def _render_progress_bar(current: int, total: int, length: int = 12) -> str:

@@ -5,7 +5,7 @@ import discord
 from discord import app_commands
 from discord.ext import commands
 from database import DB_PATH
-from utils.checks import is_boss, is_staff, is_moderator
+from utils.checks import has_guild_perm, is_boss, is_staff, is_moderator
 from utils.settings import settings
 
 
@@ -37,9 +37,7 @@ class ModerationCog(commands.Cog):
         self.bot = bot
 
     def _has_perm(self, member: discord.Member, perm_name: str) -> bool:
-        if member.id == member.guild.owner_id:
-            return True
-        return bool(getattr(member.guild_permissions, perm_name, False))
+        return has_guild_perm(member, perm_name)
 
     async def _send_mod_log(self, guild: discord.Guild, embed: discord.Embed):
         log_ch = settings.resolve_channel(guild, "CH_LOGS")
@@ -62,9 +60,6 @@ class ModerationCog(commands.Cog):
         if moderator.id != moderator.guild.owner_id and target.top_role >= moderator.top_role:
             return "❌ Вы не можете наказывать участника с ролью выше или равной вашей."
         return None
-
-    def _has_perm(self, member: discord.Member, perm_name: str) -> bool:
-        return member.id == member.guild.owner_id or bool(getattr(member.guild_permissions, perm_name, False))
 
     # --- /WARN ---
 
@@ -214,6 +209,7 @@ class ModerationCog(commands.Cog):
     # --- /CLEARWARNS ---
 
     @app_commands.command(name="clearwarns", description="Очистить все предупреждения участника")
+    @app_commands.default_permissions(administrator=True)
     @app_commands.describe(member="Участник сервера")
     async def clearwarns_cmd(self, interaction: discord.Interaction, member: discord.Member):
         if not interaction.guild or not isinstance(interaction.user, discord.Member) or not is_boss(interaction.user):
@@ -250,6 +246,7 @@ class ModerationCog(commands.Cog):
     # --- /MUTE ---
 
     @app_commands.command(name="mute", description="Выдать тайм-аут (мут) участнику")
+    @app_commands.default_permissions(moderate_members=True)
     @app_commands.describe(
         member="Нарушитель",
         duration="Длительность (например: 15m, 2h, 1d)",
@@ -327,6 +324,7 @@ class ModerationCog(commands.Cog):
     # --- /UNMUTE ---
 
     @app_commands.command(name="unmute", description="Снять тайм-аут (мут) с участника")
+    @app_commands.default_permissions(moderate_members=True)
     @app_commands.describe(member="Участник сервера")
     async def unmute_cmd(self, interaction: discord.Interaction, member: discord.Member):
         if (
@@ -367,6 +365,7 @@ class ModerationCog(commands.Cog):
     # --- /KICK ---
 
     @app_commands.command(name="kick", description="Выгнать (кикнуть) участника с сервера")
+    @app_commands.default_permissions(kick_members=True)
     @app_commands.describe(member="Нарушитель", reason="Причина кика")
     async def kick_cmd(
         self,
@@ -424,6 +423,7 @@ class ModerationCog(commands.Cog):
     # --- /BAN ---
 
     @app_commands.command(name="ban", description="Заблокировать пользователя на сервере")
+    @app_commands.default_permissions(ban_members=True)
     @app_commands.describe(
         user="Участник или пользователь (можно указать ID)",
         reason="Причина блокировки",
@@ -494,6 +494,7 @@ class ModerationCog(commands.Cog):
     # --- /UNBAN ---
 
     @app_commands.command(name="unban", description="Разблокировать пользователя по его ID")
+    @app_commands.default_permissions(ban_members=True)
     @app_commands.describe(user_id="Discord ID пользователя", reason="Причина разбана")
     async def unban_cmd(
         self,
@@ -545,6 +546,7 @@ class ModerationCog(commands.Cog):
     # --- /CLEAR ---
 
     @app_commands.command(name="clear", description="Очистить последние сообщения в текущем канале")
+    @app_commands.default_permissions(manage_messages=True)
     @app_commands.describe(amount="Количество сообщений для удаления (от 1 до 100)")
     async def clear_cmd(self, interaction: discord.Interaction, amount: app_commands.Range[int, 1, 100]):
         if (
@@ -582,6 +584,7 @@ class ModerationCog(commands.Cog):
     # --- /SLOWMODE ---
 
     @app_commands.command(name="slowmode", description="Установить медленный режим в текущем канале")
+    @app_commands.default_permissions(manage_messages=True)
     @app_commands.describe(seconds="Задержка в секундах (0 — выключить, максимум 21600)")
     async def slowmode_cmd(
         self,
